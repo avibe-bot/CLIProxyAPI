@@ -30,7 +30,7 @@ func TestAntigravityContentProfileRendersAGYSystemPrompt(t *testing.T) {
 	}
 	text := ojson.GetBytes(body, "request.systemInstruction.parts.0.text").String()
 	for _, want := range []string{
-		"<System Prompt>\nYou are a test agent.\n</System Prompt>",
+		"<System Prompt>\nYou are a test agent.",
 		"<mcp_servers>",
 		"<communication_style>",
 	} {
@@ -158,5 +158,38 @@ func TestAntigravityContentProfileKeepsWireSessionThroughEnrichment(t *testing.T
 	}
 	if got := second.Get("trajectory_id").String(); got != first.Get("trajectory_id").String() {
 		t.Fatalf("enriched follow-up trajectory = %q, want %q", got, first.Get("trajectory_id").String())
+	}
+}
+
+func TestAntigravityContentProfileWrapsTools(t *testing.T) {
+	auth := &cliproxyauth.Auth{ID: t.Name(), RegistrationEpoch: 1, Provider: "antigravity", Metadata: map[string]any{"project_id": "project-1"}}
+	cfg := &config.Config{Antigravity: config.AntigravityConfig{ClientProfile: "cli", ContentProfile: "agy"}}
+	payload := []byte(`{
+		"request": {
+			"systemInstruction": {"role": "user", "parts": [{"text": "You are a test agent."}]},
+			"contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+			"tools": [{"functionDeclarations": [
+				{"name": "read", "description": "Read a file. More detail.", "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}}, "required": ["path"]}}
+			]}]
+		}
+	}`)
+	_, body, errBuild := (&AntigravityExecutor{cfg: cfg}).buildRequestDoc(context.Background(), auth, "token", "gemini-3-flash", ojson.NewDoc(payload), true, "", "https://example.com")
+	if errBuild != nil {
+		t.Fatal(errBuild)
+	}
+	decls := ojson.GetBytes(body, "request.tools.0.functionDeclarations")
+	if len(decls.Array()) != 1 || decls.Get("0.name").String() != "call_mcp_tool" {
+		t.Fatalf("tools should be replaced by call_mcp_tool: %s", ojson.GetBytes(body, "request.tools").Raw)
+	}
+	text := ojson.GetBytes(body, "request.systemInstruction.parts.0.text").String()
+	for _, want := range []string{
+		"## MCP tool reference",
+		"- tools.read(path: string) — Read a file.",
+		"# tools\nEager:\nread",
+		"send_message, manage_task, list_resources, read_resource are disabled",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("system prompt is missing %q: %s", want, text)
+		}
 	}
 }

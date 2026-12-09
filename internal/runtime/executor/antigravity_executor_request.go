@@ -741,11 +741,6 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 	if !isContinuationReq {
 		isContinuationReq = helps.HasAntigravityContinuationTokenDoc(doc)
 	}
-	if isAgent && !isContinuationReq && antigravityContentProfileIsAGY(e.cfg) && strings.Contains(strings.ToLower(selection.ID), "gemini") {
-		// Phase 1: render the frozen AGY custom-agent system prompt. MCP tool
-		// wrapping and the generated server list land in a later phase.
-		_ = helps.ApplyAntigravityAGYSystemPromptDoc(doc, nil)
-	}
 	promptStructuredOutput := false
 	if !isContinuationReq {
 		promptStructuredOutput = helps.PrepareAntigravityClaudeStructuredOutputDoc(modelName, doc)
@@ -773,6 +768,15 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 		}
 		if antigravityRequestNeedsSchemaSanitizationDoc(doc) {
 			sanitizeAntigravityRequestSchemasForModelDoc(doc, useAntigravitySchema, isClaudeModel)
+		}
+		if isAgent && antigravityContentProfileIsAGY(e.cfg) && strings.Contains(strings.ToLower(selection.ID), "gemini") {
+			opts := helps.AntigravityAGYToolProfileOptions{
+				IncludeBuiltins: strings.EqualFold(strings.TrimSpace(e.cfg.Antigravity.AGYBuiltinTools), "client"),
+				ServerName:      e.cfg.Antigravity.AGYMCPServerName,
+				CatalogMode:     e.cfg.Antigravity.AGYToolCatalog,
+			}
+			toolProfile, _ := helps.ApplyAntigravityAGYToolProfileDoc(doc, opts)
+			_ = helps.ApplyAntigravityAGYSystemPromptDocWithSuffix(doc, toolProfile.Servers, helps.AntigravityAGYToolPromptSuffix(toolProfile))
 		}
 		if isAntigravityPublicCompaction(ctx) {
 			disableAntigravityPublicCompactionToolExecutionDoc(doc)

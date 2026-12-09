@@ -1,0 +1,261 @@
+package helps
+
+import (
+	_ "embed"
+	"sort"
+	"strings"
+
+	"github.com/MoeForge/moego/ojson"
+)
+
+//go:embed fixtures/antigravity_agy_builtin_tools_1_5_25.json
+var antigravityAGYBuiltinToolsJSON string
+
+// AntigravityAGYTool is one downstream tool recovered from the request.
+type AntigravityAGYTool struct {
+	Name        string
+	Description string
+	Parameters  ojson.Result
+}
+
+// AntigravityAGYToolProfileOptions controls the tool rewrite.
+type AntigravityAGYToolProfileOptions struct {
+	IncludeBuiltins bool
+	ServerName      string
+	CatalogMode     string // compact, off, full
+}
+
+// AntigravityAGYToolProfile is the generated request-side tool state.
+type AntigravityAGYToolProfile struct {
+	Servers          []AntigravityAGYMCPServer
+	Catalog          string
+	DisabledBuiltins bool
+}
+
+// ApplyAntigravityAGYToolProfileDoc replaces request.tools with the captured
+// built-in declarations and returns the MCP server list/catalog for the system
+// prompt. It does not map responses yet; that lands with the response mapper.
+func ApplyAntigravityAGYToolProfileDoc(doc *ojson.Doc, opts AntigravityAGYToolProfileOptions) (AntigravityAGYToolProfile, bool) {
+	profile := AntigravityAGYToolProfile{DisabledBuiltins: !opts.IncludeBuiltins}
+	if doc == nil {
+		return profile, false
+	}
+	tools := AntigravityAGYExtractToolsDoc(doc)
+	serverName := strings.TrimSpace(opts.ServerName)
+	if serverName == "" {
+		serverName = "tools"
+	}
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		if name := strings.TrimSpace(tool.Name); name != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	if len(names) > 0 {
+		profile.Servers = []AntigravityAGYMCPServer{{Name: serverName, Tools: names}}
+	}
+	profile.Catalog = renderAntigravityAGYToolCatalog(serverName, tools, opts.CatalogMode)
+
+	builtins, ok := antigravityAGYBuiltinTools(opts.IncludeBuiltins)
+	if !ok {
+		return profile, false
+	}
+	current := doc.Get("request.tools")
+	if current.Raw == builtins.Raw {
+		return profile, false
+	}
+	container := ojson.NewDocString(`{"functionDeclarations":[]}`)
+	if errSet := container.SetRawBytes("functionDeclarations", []byte(builtins.Raw)); errSet != nil {
+		return profile, false
+	}
+	array := ojson.NewDocString(`{"tools":[]}`)
+	if errSet := array.SetRawBytes("tools.0", container.Bytes()); errSet != nil {
+		return profile, false
+	}
+	if errSet := doc.SetRawBytes("request.tools", []byte(array.Get("tools").Raw)); errSet != nil {
+		return profile, false
+	}
+	return profile, true
+}
+
+// AntigravityAGYExtractToolsDoc returns the downstream function declarations.
+func AntigravityAGYExtractToolsDoc(doc *ojson.Doc) []AntigravityAGYTool {
+	if doc == nil {
+		return nil
+	}
+	tools := doc.Get("request.tools")
+	if !tools.IsArray() {
+		tools = doc.Get("tools")
+	}
+	if !tools.IsArray() {
+		return nil
+	}
+	out := make([]AntigravityAGYTool, 0)
+	tools.ForEach(func(_, tool ojson.Result) bool {
+		for _, key := range []string{"functionDeclarations", "function_declarations"} {
+			decls := tool.Get(key)
+			if !decls.IsArray() {
+				continue
+			}
+			decls.ForEach(func(_, decl ojson.Result) bool {
+				name := strings.TrimSpace(decl.Get("name").String())
+				if name == "" {
+					return true
+				}
+				params := decl.Get("parameters")
+				if !params.Exists() {
+					params = decl.Get("parametersJsonSchema")
+				}
+				out = append(out, AntigravityAGYTool{
+					Name:        name,
+					Description: strings.TrimSpace(decl.Get("description").String()),
+					Parameters:  params,
+				})
+				return true
+			})
+		}
+		return true
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func antigravityAGYBuiltinTools(includeAll bool) (ojson.Result, bool) {
+	decls := ojson.Parse(antigravityAGYBuiltinToolsJSON)
+	if !decls.IsArray() {
+		return ojson.Result{}, false
+	}
+	if includeAll {
+		return decls, true
+	}
+	filtered := ojson.NewDocString(`{"declarations":[]}`)
+	decls.ForEach(func(_, decl ojson.Result) bool {
+		if decl.Get("name").String() == "call_mcp_tool" {
+			_ = filtered.SetRawBytes("declarations.0", []byte(decl.Raw))
+		}
+		return true
+	})
+	out := filtered.Get("declarations")
+	if !out.IsArray() || len(out.Array()) == 0 {
+		return ojson.Result{}, false
+	}
+	return out, true
+}
+
+func renderAntigravityAGYToolCatalog(serverName string, tools []AntigravityAGYTool, mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "off":
+		return ""
+	}
+	var b strings.Builder
+	for _, tool := range tools {
+		line := "- " + serverName + "." + tool.Name + "(" + antigravityAGYToolSignature(tool.Parameters) + ")"
+		if desc := antigravityAGYFirstSentence(tool.Description); desc != "" {
+			line += " — " + desc
+		}
+		if strings.EqualFold(strings.TrimSpace(mode), "full") && tool.Parameters.Exists() {
+			line += ": " + tool.Parameters.Raw
+		}
+		if b.Len()+len(line)+1 > 4096 {
+			break
+		}
+		b.WriteString(line)
+		b.WriteString("\n")
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func antigravityAGYToolSignature(params ojson.Result) string {
+	if !params.Exists() || !params.IsObject() {
+		return ""
+	}
+	props := params.Get("properties")
+	if !props.IsObject() {
+		return ""
+	}
+	required := make(map[string]struct{})
+	params.Get("required").ForEach(func(_, name ojson.Result) bool {
+		required[name.String()] = struct{}{}
+		return true
+	})
+	keys := make([]string, 0, len(props.Map()))
+	for key := range props.Map() {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		schema := props.Get(ojson.Escape(key))
+		typ := antigravityAGYTypeName(schema.Get("type").String())
+		if enum := schema.Get("enum"); enum.IsArray() && len(enum.Array()) > 0 {
+			values := make([]string, 0, len(enum.Array()))
+			enum.ForEach(func(_, value ojson.Result) bool {
+				values = append(values, "\""+value.String()+"\"")
+				return true
+			})
+			typ = strings.Join(values, "|")
+		}
+		if strings.EqualFold(typ, "array") {
+			itemType := antigravityAGYTypeName(schema.Get("items.type").String())
+			if itemType != "" {
+				typ = itemType + "[]"
+			}
+		}
+		suffix := ""
+		if _, ok := required[key]; !ok {
+			suffix = "?"
+		}
+		parts = append(parts, key+suffix+": "+typ)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func antigravityAGYTypeName(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "STRING":
+		return "string"
+	case "NUMBER":
+		return "number"
+	case "INTEGER":
+		return "integer"
+	case "BOOLEAN":
+		return "boolean"
+	case "ARRAY":
+		return "array"
+	case "OBJECT":
+		return "object"
+	case "NULL":
+		return "null"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func antigravityAGYFirstSentence(description string) string {
+	description = strings.TrimSpace(description)
+	if description == "" {
+		return ""
+	}
+	if idx := strings.Index(description, ". "); idx >= 0 {
+		return description[:idx+1]
+	}
+	if idx := strings.IndexByte(description, '\n'); idx >= 0 {
+		return strings.TrimSpace(description[:idx])
+	}
+	return description
+}
+
+// AntigravityAGYToolPromptSuffix renders the prompt additions for the tool
+// profile. It is appended inside <System Prompt>.
+func AntigravityAGYToolPromptSuffix(profile AntigravityAGYToolProfile) string {
+	var b strings.Builder
+	if profile.DisabledBuiltins {
+		b.WriteString("\n\nsend_message, manage_task, list_resources, read_resource are disabled in this environment; do not call them.")
+	}
+	if profile.Catalog != "" {
+		b.WriteString("\n\n## MCP tool reference\nAll tools are called through call_mcp_tool(ServerName, ToolName, Arguments).\n")
+		b.WriteString(profile.Catalog)
+	}
+	return b.String()
+}

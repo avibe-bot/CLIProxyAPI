@@ -1,0 +1,58 @@
+package helps
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/MoeForge/moego/ojson"
+)
+
+func antigravityAGYToolDoc() *ojson.Doc {
+	return ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[
+		{"name":"write","description":"Write content. Extra detail.","parameters":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}},
+		{"name":"read","description":"Read a file. Extra detail.","parameters":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}}
+	]}]}}`)
+}
+
+func TestAntigravityAGYToolProfileOmitsDownstreamTools(t *testing.T) {
+	doc := antigravityAGYToolDoc()
+	profile, changed := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
+	if !changed {
+		t.Fatal("expected the tool profile to change the document")
+	}
+	decls := doc.Get("request.tools.0.functionDeclarations")
+	if len(decls.Array()) != 1 || decls.Get("0.name").String() != "call_mcp_tool" {
+		t.Fatalf("omit mode should only declare call_mcp_tool: %s", doc.String())
+	}
+	if len(profile.Servers) != 1 || profile.Servers[0].Name != "tools" || len(profile.Servers[0].Tools) != 2 {
+		t.Fatalf("unexpected servers: %+v", profile.Servers)
+	}
+	for _, want := range []string{
+		"- tools.read(path: string) — Read a file.",
+		"- tools.write(content: string, path: string) — Write content.",
+	} {
+		if !strings.Contains(profile.Catalog, want) {
+			t.Fatalf("catalog is missing %q:\n%s", want, profile.Catalog)
+		}
+	}
+}
+
+func TestAntigravityAGYToolProfileClientModeKeepsBuiltins(t *testing.T) {
+	doc := antigravityAGYToolDoc()
+	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{IncludeBuiltins: true, ServerName: "tools", CatalogMode: "compact"})
+	decls := doc.Get("request.tools.0.functionDeclarations")
+	if len(decls.Array()) != 5 {
+		t.Fatalf("client mode should declare five built-ins: %s", doc.String())
+	}
+	if profile.DisabledBuiltins {
+		t.Fatal("client mode should not mark built-ins disabled")
+	}
+}
+
+func TestAntigravityAGYToolProfileFullCatalog(t *testing.T) {
+	doc := antigravityAGYToolDoc()
+	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "full"})
+	if !strings.Contains(profile.Catalog, `"type":"OBJECT"`) {
+		t.Fatalf("full catalog should inline the schema: %s", profile.Catalog)
+	}
+}
