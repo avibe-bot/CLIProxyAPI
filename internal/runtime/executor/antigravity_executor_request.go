@@ -2112,10 +2112,20 @@ func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cl
 				sessionID = generateStableSessionIDDocForAuth(doc, authID)
 			}
 		}
+		if stableSessionIDs {
+			// Use a wire sessionId that is itself the deterministic session key:
+			// a follow-up carrying only this value rebuilds the same key after a
+			// restart or cache eviction, without relying on alias state.
+			if incomingSessionID != "" {
+				sessionID = helps.PositiveAntigravitySessionID(incomingSessionID)
+			} else if sessionID != "" {
+				sessionID = helps.PositiveAntigravitySessionID(helps.HashAntigravitySessionID([]byte("agy-content:" + sessionID)))
+			}
+		}
 		_ = doc.Set("request.sessionId", sessionID)
 		if isAntigravityAgentRequestType(reqType) {
 			helps.ApplyAntigravityAgentEnvelopeWithStableIDs(doc, auth, sessionID, modelName, selection.Enum, crossAccountFailover, strict, stableSessionIDs)
-			if authID != "" {
+			if authID != "" && !stableSessionIDs {
 				if effectiveCascade := strings.TrimSpace(doc.Get("request.labels.cascade_id").String()); effectiveCascade != "" {
 					_ = doc.Set("request.sessionId", helps.HashAntigravitySessionID([]byte(effectiveCascade)))
 				}

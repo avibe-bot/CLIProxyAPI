@@ -1576,4 +1576,13 @@ func TestAntigravityAgentEnvelopeStableIDsAreDeterministic(t *testing.T) {
 	if second.Get("cascade_id").String() != first.Get("cascade_id").String() || second.Get("trajectory_id").String() != first.Get("trajectory_id").String() {
 		t.Fatalf("stable IDs changed between calls: %s vs %s", first.Raw, second.Raw)
 	}
+	// Simulate a CPA restart or session-cache eviction: drop the session and
+	// the wire-key alias, then rebuild from the same downstream session.
+	key := antigravityAgentSessionKey{sessionID: "stable-session", authID: auth.ID, epoch: auth.RegistrationEpoch, grantScope: grant}
+	antigravityAgentSessions.Delete(key)
+	antigravityAgentSessionAliases.Delete(key)
+	third := build()
+	if third.Get("cascade_id").String() != first.Get("cascade_id").String() || third.Get("trajectory_id").String() != first.Get("trajectory_id").String() {
+		t.Fatalf("stable IDs changed after eviction: %s vs %s", first.Raw, third.Raw)
+	}
 }
