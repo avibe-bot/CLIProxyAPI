@@ -35,6 +35,30 @@ func TestRewriteAntigravityAGYToolResponseLeavesBuiltins(t *testing.T) {
 	}
 }
 
+func TestApplyAntigravityAGYHistoryDocJoinsAllBuiltinCollision(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"contents":[{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"send_message","args":{"Message":"hi"}}}]}]}}`)
+	if !ApplyAntigravityAGYHistoryDoc(doc, "tools", []string{"send_message"}) {
+		t.Fatal("a downstream tool named like a builtin must be wrapped")
+	}
+	if got := doc.Get("request.contents.0.parts.0.functionCall.name").String(); got != "call_mcp_tool" {
+		t.Fatalf("collision call name = %q", got)
+	}
+}
+
+func TestApplyAntigravityAGYHistoryDocJSONEscaping(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"contents":[{"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"read","response":{"result":"a\u001b[31mb"}}}]}]}}`)
+	if !ApplyAntigravityAGYHistoryDoc(doc, "tools", []string{"read"}) {
+		t.Fatal("expected the result wrap")
+	}
+	raw := doc.String()
+	if !ojson.ValidBytes([]byte(raw)) {
+		t.Fatalf("history rewrite produced invalid JSON: %s", raw)
+	}
+	if !strings.Contains(raw, "a\\u001b[31mb") {
+		t.Fatalf("control characters were not JSON-escaped: %s", raw)
+	}
+}
+
 func TestApplyAntigravityAGYHistoryDoc(t *testing.T) {
 	doc := ojson.NewDocString(`{
 		"request": {
@@ -45,7 +69,7 @@ func TestApplyAntigravityAGYHistoryDoc(t *testing.T) {
 			]
 		}
 	}`)
-	if !ApplyAntigravityAGYHistoryDoc(doc, "tools") {
+	if !ApplyAntigravityAGYHistoryDoc(doc, "tools", []string{"read"}) {
 		t.Fatal("expected the history rewrite to change the document")
 	}
 	call := doc.Get("request.contents.0.parts.0.functionCall")
@@ -68,5 +92,14 @@ func TestApplyAntigravityAGYHistoryDoc(t *testing.T) {
 	builtin := doc.Get("request.contents.2.parts.0.functionCall")
 	if builtin.Get("name").String() != "send_message" {
 		t.Fatalf("built-in history call was rewritten: %s", builtin.Raw)
+	}
+}
+
+func TestRewriteAntigravityAGYToolResponseJSONWithDataLiteral(t *testing.T) {
+	payload := []byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"id":"call_1","name":"call_mcp_tool","args":{"ServerName":"tools","ToolName":"write","Arguments":{"content":"data:text/plain;base64,AAAA"}}}}]}}]}`)
+	rewritten := RewriteAntigravityAGYToolResponse(payload)
+	body := ojson.Parse(string(rewritten))
+	if got := body.Get("candidates.0.content.parts.0.functionCall.name").String(); got != "write" {
+		t.Fatalf("JSON with a data: literal was not unwrapped: %s", rewritten)
 	}
 }

@@ -49,6 +49,26 @@ func TestAntigravityAGYToolProfileClientModeKeepsBuiltins(t *testing.T) {
 	}
 }
 
+func TestAntigravityAGYToolProfileMapsForcedToolChoice(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[
+		{"name":"read","description":"Read a file.","parameters":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}},
+		{"name":"write","description":"Write a file.","parameters":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}}
+	]}],"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["read"],"streamFunctionCallArguments":true}}}}`)
+	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
+	if got := doc.Get("request.toolConfig.functionCallingConfig.allowedFunctionNames"); got.Raw != `["call_mcp_tool"]` {
+		t.Fatalf("allowedFunctionNames = %s, want [call_mcp_tool]", got.Raw)
+	}
+	if doc.Get("request.toolConfig.functionCallingConfig.streamFunctionCallArguments").Exists() {
+		t.Fatal("streamFunctionCallArguments should be removed")
+	}
+	if strings.Contains(profile.Catalog, "tools.write") {
+		t.Fatalf("catalog should be restricted to the allowed tool: %s", profile.Catalog)
+	}
+	if !strings.Contains(profile.ToolRestriction, "ToolName=read") {
+		t.Fatalf("restriction is missing: %q", profile.ToolRestriction)
+	}
+}
+
 func TestAntigravityAGYToolProfileFullCatalog(t *testing.T) {
 	doc := antigravityAGYToolDoc()
 	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "full"})

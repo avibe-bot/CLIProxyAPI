@@ -776,7 +776,7 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 				CatalogMode:     e.cfg.Antigravity.AGYToolCatalog,
 			}
 			toolProfile, _ := helps.ApplyAntigravityAGYToolProfileDoc(doc, opts)
-			_ = helps.ApplyAntigravityAGYHistoryDoc(doc, opts.ServerName)
+			_ = helps.ApplyAntigravityAGYHistoryDoc(doc, opts.ServerName, toolProfile.Tools)
 			_ = helps.ApplyAntigravityAGYSystemPromptDocWithSuffix(doc, toolProfile.Servers, helps.AntigravityAGYToolPromptSuffix(toolProfile))
 		}
 		if isAntigravityPublicCompaction(ctx) {

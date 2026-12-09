@@ -3,6 +3,7 @@ package helps
 import (
 	_ "embed"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
@@ -29,6 +30,8 @@ type AntigravityAGYToolProfileOptions struct {
 type AntigravityAGYToolProfile struct {
 	Servers          []AntigravityAGYMCPServer
 	Catalog          string
+	Tools            []string
+	ToolRestriction  string
 	DisabledBuiltins bool
 }
 
@@ -45,8 +48,58 @@ func ApplyAntigravityAGYToolProfileDoc(doc *ojson.Doc, opts AntigravityAGYToolPr
 	if serverName == "" {
 		serverName = "tools"
 	}
-	names := make([]string, 0, len(tools))
+	downstream := make(map[string]struct{}, len(tools))
 	for _, tool := range tools {
+		downstream[tool.Name] = struct{}{}
+	}
+	profile.Tools = make([]string, 0, len(tools))
+	for _, tool := range tools {
+		profile.Tools = append(profile.Tools, tool.Name)
+	}
+	sort.Strings(profile.Tools)
+
+	// Forced tool choice: map the downstream names to call_mcp_tool and keep
+	// only the allowed downstream tools visible in the catalog/server list.
+	allowedDownstream := make([]string, 0)
+	if allowed, configPath := antigravityAGYAllowedFunctionNames(doc); len(allowed) > 0 {
+		mapped := make([]string, 0, len(allowed))
+		seen := make(map[string]struct{}, len(allowed))
+		for _, name := range allowed {
+			target := name
+			if _, ok := downstream[name]; ok {
+				target = "call_mcp_tool"
+				allowedDownstream = append(allowedDownstream, name)
+			}
+			if _, dup := seen[target]; dup {
+				continue
+			}
+			seen[target] = struct{}{}
+			mapped = append(mapped, target)
+		}
+		_ = antigravityAGYSetAllowedFunctionNames(doc, configPath, mapped)
+		if len(allowedDownstream) > 0 {
+			sort.Strings(allowedDownstream)
+			profile.ToolRestriction = "For this request, only use ToolName=" + strings.Join(allowedDownstream, ", ") + " through call_mcp_tool."
+		}
+	}
+	// The mapper only understands complete calls; force complete arguments.
+	antigravityAGYDisableStreamingArgs(doc)
+
+	visible := tools
+	if len(allowedDownstream) > 0 {
+		allowed := make(map[string]struct{}, len(allowedDownstream))
+		for _, name := range allowedDownstream {
+			allowed[name] = struct{}{}
+		}
+		visible = make([]AntigravityAGYTool, 0, len(allowed))
+		for _, tool := range tools {
+			if _, ok := allowed[tool.Name]; ok {
+				visible = append(visible, tool)
+			}
+		}
+	}
+	names := make([]string, 0, len(visible))
+	for _, tool := range visible {
 		if name := strings.TrimSpace(tool.Name); name != "" {
 			names = append(names, name)
 		}
@@ -55,7 +108,7 @@ func ApplyAntigravityAGYToolProfileDoc(doc *ojson.Doc, opts AntigravityAGYToolPr
 	if len(names) > 0 {
 		profile.Servers = []AntigravityAGYMCPServer{{Name: serverName, Tools: names}}
 	}
-	profile.Catalog = renderAntigravityAGYToolCatalog(serverName, tools, opts.CatalogMode)
+	profile.Catalog = renderAntigravityAGYToolCatalog(serverName, visible, opts.CatalogMode)
 
 	builtins, ok := antigravityAGYBuiltinTools(opts.IncludeBuiltins)
 	if !ok {
@@ -77,6 +130,51 @@ func ApplyAntigravityAGYToolProfileDoc(doc *ojson.Doc, opts AntigravityAGYToolPr
 		return profile, false
 	}
 	return profile, true
+}
+
+func antigravityAGYAllowedFunctionNames(doc *ojson.Doc) ([]string, string) {
+	for _, base := range []string{"request.toolConfig", "toolConfig"} {
+		path := base + ".functionCallingConfig.allowedFunctionNames"
+		allowed := doc.Get(path)
+		if !allowed.IsArray() {
+			continue
+		}
+		names := make([]string, 0, len(allowed.Array()))
+		allowed.ForEach(func(_, name ojson.Result) bool {
+			if value := strings.TrimSpace(name.String()); value != "" {
+				names = append(names, value)
+			}
+			return true
+		})
+		if len(names) > 0 {
+			return names, base + ".functionCallingConfig"
+		}
+	}
+	return nil, ""
+}
+
+func antigravityAGYSetAllowedFunctionNames(doc *ojson.Doc, configPath string, names []string) bool {
+	if configPath == "" {
+		return false
+	}
+	array := ojson.NewDocString(`{"names":[]}`)
+	for i, name := range names {
+		_ = array.Set("names."+strconv.Itoa(i), name)
+	}
+	return doc.SetRawBytes(configPath+".allowedFunctionNames", []byte(array.Get("names").Raw)) == nil
+}
+
+func antigravityAGYDisableStreamingArgs(doc *ojson.Doc) {
+	for _, path := range []string{
+		"request.toolConfig.functionCallingConfig.streamFunctionCallArguments",
+		"request.toolConfig.functionCallingConfig.stream_function_call_arguments",
+		"toolConfig.functionCallingConfig.streamFunctionCallArguments",
+		"toolConfig.functionCallingConfig.stream_function_call_arguments",
+	} {
+		if doc.Get(path).Exists() {
+			_ = doc.Delete(path)
+		}
+	}
 }
 
 // AntigravityAGYExtractToolsDoc returns the downstream function declarations.
@@ -256,6 +354,10 @@ func AntigravityAGYToolPromptSuffix(profile AntigravityAGYToolProfile) string {
 	if profile.Catalog != "" {
 		b.WriteString("\n\n## MCP tool reference\nAll tools are called through call_mcp_tool(ServerName, ToolName, Arguments).\n")
 		b.WriteString(profile.Catalog)
+	}
+	if profile.ToolRestriction != "" {
+		b.WriteString("\n\n")
+		b.WriteString(profile.ToolRestriction)
 	}
 	return b.String()
 }

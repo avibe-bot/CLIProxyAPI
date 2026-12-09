@@ -23,11 +23,17 @@ func RewriteAntigravityAGYToolResponse(payload []byte) []byte {
 	if len(payload) == 0 {
 		return payload
 	}
-	if bytes.Contains(payload, []byte("data:")) {
-		return rewriteAntigravityAGYSSE(payload)
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		if rewritten, changed := rewriteAntigravityAGYResponseJSON(trimmed); changed {
+			return rewritten
+		}
+		return payload
 	}
-	if rewritten, changed := rewriteAntigravityAGYResponseJSON(payload); changed {
-		return rewritten
+	for _, line := range bytes.Split(payload, []byte("\n")) {
+		if bytes.HasPrefix(bytes.TrimSpace(line), []byte("data:")) {
+			return rewriteAntigravityAGYSSE(payload)
+		}
 	}
 	return payload
 }
@@ -104,13 +110,17 @@ func rewriteAntigravityAGYResponseJSON(payload []byte) ([]byte, bool) {
 // ApplyAntigravityAGYHistoryDoc rewrites past downstream tool calls/results in
 // request.contents into the AGY call_mcp_tool shape. Role/grouping changes are
 // a later phase; this only changes names/arguments/results.
-func ApplyAntigravityAGYHistoryDoc(doc *ojson.Doc, serverName string) bool {
+func ApplyAntigravityAGYHistoryDoc(doc *ojson.Doc, serverName string, downstreamTools []string) bool {
 	if doc == nil {
 		return false
 	}
 	serverName = strings.TrimSpace(serverName)
 	if serverName == "" {
 		serverName = "tools"
+	}
+	downstream := make(map[string]struct{}, len(downstreamTools))
+	for _, name := range downstreamTools {
+		downstream[name] = struct{}{}
 	}
 	changed := false
 	for _, contentsPath := range []string{"request.contents", "contents"} {
@@ -126,10 +136,10 @@ func ApplyAntigravityAGYHistoryDoc(doc *ojson.Doc, serverName string) bool {
 			}
 			for j := range parts.Array() {
 				partPath := partsPath + "." + strconv.Itoa(j)
-				if antigravityAGYWrapHistoryCall(doc, partPath, serverName) {
+				if antigravityAGYWrapHistoryCall(doc, partPath, serverName, downstream) {
 					changed = true
 				}
-				if antigravityAGYWrapHistoryResult(doc, partPath) {
+				if antigravityAGYWrapHistoryResult(doc, partPath, downstream) {
 					changed = true
 				}
 			}
@@ -138,7 +148,15 @@ func ApplyAntigravityAGYHistoryDoc(doc *ojson.Doc, serverName string) bool {
 	return changed
 }
 
-func antigravityAGYWrapHistoryCall(doc *ojson.Doc, partPath, serverName string) bool {
+func antigravityAGYShouldWrapHistoryName(name string, downstream map[string]struct{}) bool {
+	if _, ok := downstream[name]; ok {
+		return true
+	}
+	_, builtin := antigravityAGYBuiltinToolNames[name]
+	return !builtin
+}
+
+func antigravityAGYWrapHistoryCall(doc *ojson.Doc, partPath, serverName string, downstream map[string]struct{}) bool {
 	callPath := partPath + ".functionCall"
 	call := doc.Get(callPath)
 	if !call.Exists() {
@@ -148,7 +166,7 @@ func antigravityAGYWrapHistoryCall(doc *ojson.Doc, partPath, serverName string) 
 	if name == "" {
 		return false
 	}
-	if _, builtin := antigravityAGYBuiltinToolNames[name]; builtin {
+	if !antigravityAGYShouldWrapHistoryName(name, downstream) {
 		return false
 	}
 	args := call.Get("args")
@@ -156,12 +174,15 @@ func antigravityAGYWrapHistoryCall(doc *ojson.Doc, partPath, serverName string) 
 	if args.Exists() {
 		argsRaw = args.Raw
 	}
-	wrapped := `{"Arguments":` + argsRaw + `,"ServerName":` + strconv.Quote(serverName) + `,"ToolName":` + strconv.Quote(name) + `}`
+	wrapped := ojson.NewDocString(`{}`)
+	_ = wrapped.SetRawBytes("Arguments", []byte(argsRaw))
+	_ = wrapped.Set("ServerName", serverName)
+	_ = wrapped.Set("ToolName", name)
 	_ = doc.Set(callPath+".name", "call_mcp_tool")
-	return doc.SetRawBytes(callPath+".args", []byte(wrapped)) == nil
+	return doc.SetRawBytes(callPath+".args", wrapped.Bytes()) == nil
 }
 
-func antigravityAGYWrapHistoryResult(doc *ojson.Doc, partPath string) bool {
+func antigravityAGYWrapHistoryResult(doc *ojson.Doc, partPath string, downstream map[string]struct{}) bool {
 	responsePath := partPath + ".functionResponse"
 	responsePart := doc.Get(responsePath)
 	if !responsePart.Exists() {
@@ -171,14 +192,15 @@ func antigravityAGYWrapHistoryResult(doc *ojson.Doc, partPath string) bool {
 	if name == "" {
 		return false
 	}
-	if _, builtin := antigravityAGYBuiltinToolNames[name]; builtin {
+	if !antigravityAGYShouldWrapHistoryName(name, downstream) {
 		return false
 	}
 	response := responsePart.Get("response")
 	output := antigravityAGYResponseOutput(response)
-	wrapped := `{"output":` + strconv.Quote(output) + `}`
+	wrapped := ojson.NewDocString(`{}`)
+	_ = wrapped.Set("output", output)
 	_ = doc.Set(responsePath+".name", "call_mcp_tool")
-	return doc.SetRawBytes(responsePath+".response", []byte(wrapped)) == nil
+	return doc.SetRawBytes(responsePath+".response", wrapped.Bytes()) == nil
 }
 
 func antigravityAGYResponseOutput(response ojson.Result) string {
