@@ -34,6 +34,17 @@ func TestRenderAntigravityAGYSystemPromptMatchesCapture(t *testing.T) {
 	}
 }
 
+func TestApplyAntigravityAGYSystemPromptDocJoinsAllTextParts(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"systemInstruction":{"role":"user","parts":[{"text":"first"},{"text":"second"}]}}}`)
+	if !ApplyAntigravityAGYSystemPromptDoc(doc, nil) {
+		t.Fatal("expected the apply to change the document")
+	}
+	text := doc.Get("request.systemInstruction.parts.0.text").String()
+	if !strings.Contains(text, "<System Prompt>\nfirst\nsecond\n</System Prompt>") {
+		t.Fatalf("all system text parts must be preserved: %s", text)
+	}
+}
+
 func TestApplyAntigravityAGYSystemPromptDoc(t *testing.T) {
 	doc := ojson.NewDocString(`{"request":{"systemInstruction":{"role":"user","parts":[{"text":"You are a test agent."}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)
 	if !ApplyAntigravityAGYSystemPromptDoc(doc, []AntigravityAGYMCPServer{{Name: "tools", Tools: []string{"read", "write"}}}) {

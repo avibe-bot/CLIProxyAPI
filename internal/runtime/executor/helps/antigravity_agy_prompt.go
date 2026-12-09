@@ -100,10 +100,6 @@ func AntigravitySystemPromptTextDoc(doc *ojson.Doc) string {
 		if !instruction.Exists() {
 			return
 		}
-		if text := instruction.Get("parts.0.text"); text.Type == ojson.String {
-			texts = append(texts, text.String())
-			return
-		}
 		instruction.Get("parts").ForEach(func(_, part ojson.Result) bool {
 			if text := part.Get("text"); text.Type == ojson.String {
 				texts = append(texts, text.String())

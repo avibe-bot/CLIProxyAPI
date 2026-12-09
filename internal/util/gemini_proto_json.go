@@ -54,75 +54,83 @@ var geminiProtoJSONLiteralKeys = map[string]struct{}{
 	"enum":     {},
 }
 
-type protoJSONEdit struct {
-	offset      int
-	end         int
-	replacement string
-}
-
 // EncodeJSONSchemaAsGeminiProtoJSON rewrites a JSON Schema document into the
 // protojson Schema dialect AGY sends on Antigravity Gemini function declarations.
-// It is idempotent and preserves key order and surrounding bytes.
+// All mutations go through one *ojson.Doc and the document is serialized once at
+// the end; it is idempotent and preserves key order.
 func EncodeJSONSchemaAsGeminiProtoJSON(jsonStr string) string {
-	root := ojson.Parse(jsonStr)
+	doc := ojson.NewDocString(jsonStr)
+	root := doc.Get("@this")
 	if !root.IsObject() {
 		return jsonStr
 	}
-	doc := root.Raw
-	root.Index = 0
-	var edits []protoJSONEdit
-	collectGeminiProtoJSONEdits(doc, root, &edits)
-	if len(edits) == 0 {
+	if !encodeGeminiProtoJSONObject(doc, root, "") {
 		return jsonStr
 	}
-	return applyProtoJSONEdits(doc, edits)
+	return doc.String()
 }
 
-func collectGeminiProtoJSONEdits(doc string, node ojson.Result, edits *[]protoJSONEdit) {
+func encodeGeminiProtoJSONObject(doc *ojson.Doc, node ojson.Result, path string) bool {
 	if !node.IsObject() {
-		return
+		return false
 	}
+	changed := false
 	node.ForEach(func(key, val ojson.Result) bool {
 		keyStr := key.String()
 		if _, literal := geminiProtoJSONLiteralKeys[keyStr]; literal {
 			return true
 		}
+		childPath := joinGeminiProtoJSONPath(path, keyStr)
 		switch keyStr {
 		case "type":
 			if repl, ok := geminiProtoJSONTypeReplacement(val); ok {
-				appendProtoJSONEdit(doc, val, repl, edits)
+				if err := doc.Set(childPath, repl); err == nil {
+					changed = true
+				}
 			}
 		default:
 			if _, isInt64 := geminiProtoJSONInt64Keywords[keyStr]; isInt64 {
 				if repl, ok := geminiProtoJSONInt64Replacement(val); ok {
-					appendProtoJSONEdit(doc, val, repl, edits)
+					if err := doc.Set(childPath, repl); err == nil {
+						changed = true
+					}
 				}
 			}
 		}
 		switch keyStr {
 		case "properties", "patternProperties", "dependentSchemas", "dependencies", "$defs", "definitions":
 			if val.IsObject() {
-				val.ForEach(func(_, propVal ojson.Result) bool {
-					collectGeminiProtoJSONEdits(doc, propVal, edits)
+				val.ForEach(func(propKey, propVal ojson.Result) bool {
+					if encodeGeminiProtoJSONObject(doc, propVal, joinGeminiProtoJSONPath(childPath, propKey.String())) {
+						changed = true
+					}
 					return true
 				})
 			}
 		case "additionalProperties", "additionalItems", "unevaluatedProperties", "unevaluatedItems",
 			"if", "then", "else", "not", "contains", "propertyNames", "contentSchema":
-			collectGeminiProtoJSONEdits(doc, val, edits)
+			if encodeGeminiProtoJSONObject(doc, val, childPath) {
+				changed = true
+			}
 		case "items":
 			if val.IsObject() {
-				collectGeminiProtoJSONEdits(doc, val, edits)
+				if encodeGeminiProtoJSONObject(doc, val, childPath) {
+					changed = true
+				}
 			} else if val.IsArray() {
-				val.ForEach(func(_, item ojson.Result) bool {
-					collectGeminiProtoJSONEdits(doc, item, edits)
+				val.ForEach(func(index, item ojson.Result) bool {
+					if encodeGeminiProtoJSONObject(doc, item, joinGeminiProtoJSONPath(childPath, index.String())) {
+						changed = true
+					}
 					return true
 				})
 			}
 		case "prefixItems", "anyOf", "oneOf", "allOf":
 			if val.IsArray() {
-				val.ForEach(func(_, item ojson.Result) bool {
-					collectGeminiProtoJSONEdits(doc, item, edits)
+				val.ForEach(func(index, item ojson.Result) bool {
+					if encodeGeminiProtoJSONObject(doc, item, joinGeminiProtoJSONPath(childPath, index.String())) {
+						changed = true
+					}
 					return true
 				})
 			}
@@ -130,24 +138,30 @@ func collectGeminiProtoJSONEdits(doc string, node ojson.Result, edits *[]protoJS
 			// Recurse into unknown object values so a wrapped schema
 			// document ({"schema": {...}}) still encodes. Literal-value
 			// keywords are skipped above and never reach here.
-			collectGeminiProtoJSONEdits(doc, val, edits)
+			if encodeGeminiProtoJSONObject(doc, val, childPath) {
+				changed = true
+			}
 		}
 		return true
 	})
+	return changed
+}
+
+func joinGeminiProtoJSONPath(path, key string) string {
+	if path == "" {
+		return ojson.Escape(key)
+	}
+	return path + "." + ojson.Escape(key)
 }
 
 func geminiProtoJSONTypeReplacement(val ojson.Result) (string, bool) {
 	switch val.Type {
 	case ojson.String:
 		encoded, ok := geminiProtoJSONTypeNames[strings.ToLower(val.String())]
-		if !ok {
+		if !ok || val.String() == encoded {
 			return "", false
 		}
-		want := `"` + encoded + `"`
-		if val.Raw == want {
-			return "", false
-		}
-		return want, true
+		return encoded, true
 	case ojson.Number:
 		n, err := strconv.ParseInt(val.Raw, 10, 64)
 		if err != nil {
@@ -157,7 +171,7 @@ func geminiProtoJSONTypeReplacement(val ojson.Result) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		return `"` + encoded + `"`, true
+		return encoded, true
 	default:
 		return "", false
 	}
@@ -171,41 +185,5 @@ func geminiProtoJSONInt64Replacement(val ojson.Result) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return strconv.Quote(strconv.FormatInt(n, 10)), true
-}
-
-func appendProtoJSONEdit(doc string, val ojson.Result, replacement string, edits *[]protoJSONEdit) {
-	end := val.Index + len(val.Raw)
-	if val.Index < 0 || end > len(doc) || doc[val.Index:end] != val.Raw {
-		return
-	}
-	*edits = append(*edits, protoJSONEdit{offset: val.Index, end: end, replacement: replacement})
-}
-
-func applyProtoJSONEdits(doc string, edits []protoJSONEdit) string {
-	if len(edits) == 0 {
-		return doc
-	}
-	// Offsets are collected in walk order, which is not always document order.
-	ordered := append([]protoJSONEdit(nil), edits...)
-	for i := 1; i < len(ordered); i++ {
-		j := i
-		for j > 0 && ordered[j].offset < ordered[j-1].offset {
-			ordered[j], ordered[j-1] = ordered[j-1], ordered[j]
-			j--
-		}
-	}
-	var sb strings.Builder
-	sb.Grow(len(doc) + 16)
-	cursor := 0
-	for _, edit := range ordered {
-		if edit.offset < cursor || edit.end > len(doc) {
-			return doc
-		}
-		sb.WriteString(doc[cursor:edit.offset])
-		sb.WriteString(edit.replacement)
-		cursor = edit.end
-	}
-	sb.WriteString(doc[cursor:])
-	return sb.String()
+	return strconv.FormatInt(n, 10), true
 }
