@@ -193,3 +193,29 @@ func TestAntigravityContentProfileWrapsTools(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityContentProfileRewritesHistory(t *testing.T) {
+	auth := &cliproxyauth.Auth{ID: t.Name(), RegistrationEpoch: 1, Provider: "antigravity", Metadata: map[string]any{"project_id": "project-1"}}
+	cfg := &config.Config{Antigravity: config.AntigravityConfig{ClientProfile: "cli", ContentProfile: "agy"}}
+	payload := []byte(`{
+		"request": {
+			"contents": [
+				{"role": "model", "parts": [{"functionCall": {"id": "call_1", "name": "read", "args": {"path": "a.txt"}}}]},
+				{"role": "user", "parts": [{"functionResponse": {"id": "call_1", "name": "read", "response": {"result": "ok"}}}]}
+			],
+			"tools": [{"functionDeclarations": [{"name": "read", "description": "Read a file.", "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}}, "required": ["path"]}}]}]
+		}
+	}`)
+	_, body, errBuild := (&AntigravityExecutor{cfg: cfg}).buildRequestDoc(context.Background(), auth, "token", "gemini-3-flash", ojson.NewDoc(payload), true, "", "https://example.com")
+	if errBuild != nil {
+		t.Fatal(errBuild)
+	}
+	call := ojson.GetBytes(body, "request.contents.0.parts.0.functionCall")
+	if call.Get("name").String() != "call_mcp_tool" || call.Get("args.ToolName").String() != "read" || call.Get("args.Arguments.path").String() != "a.txt" {
+		t.Fatalf("history call was not wrapped: %s", call.Raw)
+	}
+	result := ojson.GetBytes(body, "request.contents.1.parts.0.functionResponse")
+	if result.Get("name").String() != "call_mcp_tool" || result.Get("response.output").String() != "ok" {
+		t.Fatalf("history result was not wrapped: %s", result.Raw)
+	}
+}
