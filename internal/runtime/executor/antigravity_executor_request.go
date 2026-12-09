@@ -2116,9 +2116,13 @@ func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cl
 			// Use a wire sessionId that is itself the deterministic session key:
 			// a follow-up carrying only this value rebuilds the same key after a
 			// restart or cache eviction, without relying on alias state.
-			if incomingSessionID != "" {
+			// Canonical/derived session identity wins over a generic body value.
+			switch {
+			case derivedSessionID != "":
+				sessionID = helps.PositiveAntigravitySessionID(helps.HashAntigravitySessionID([]byte("agy-content:" + derivedSessionID)))
+			case incomingSessionID != "":
 				sessionID = helps.PositiveAntigravitySessionID(incomingSessionID)
-			} else if sessionID != "" {
+			case sessionID != "":
 				sessionID = helps.PositiveAntigravitySessionID(helps.HashAntigravitySessionID([]byte("agy-content:" + sessionID)))
 			}
 		}
