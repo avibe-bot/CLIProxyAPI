@@ -136,11 +136,15 @@ func ApplyAntigravityAGYHistoryDoc(doc *ojson.Doc, serverName string, downstream
 			}
 			for j := range parts.Array() {
 				partPath := partsPath + "." + strconv.Itoa(j)
-				if antigravityAGYWrapHistoryCall(doc, partPath, serverName, downstream) {
-					changed = true
+				for _, field := range []string{"functionCall", "function_call"} {
+					if antigravityAGYWrapHistoryCall(doc, partPath, field, serverName, downstream) {
+						changed = true
+					}
 				}
-				if antigravityAGYWrapHistoryResult(doc, partPath, downstream) {
-					changed = true
+				for _, field := range []string{"functionResponse", "function_response"} {
+					if antigravityAGYWrapHistoryResult(doc, partPath, field, downstream) {
+						changed = true
+					}
 				}
 			}
 		}
@@ -156,8 +160,8 @@ func antigravityAGYShouldWrapHistoryName(name string, downstream map[string]stru
 	return !builtin
 }
 
-func antigravityAGYWrapHistoryCall(doc *ojson.Doc, partPath, serverName string, downstream map[string]struct{}) bool {
-	callPath := partPath + ".functionCall"
+func antigravityAGYWrapHistoryCall(doc *ojson.Doc, partPath, field, serverName string, downstream map[string]struct{}) bool {
+	callPath := partPath + "." + field
 	call := doc.Get(callPath)
 	if !call.Exists() {
 		return false
@@ -182,8 +186,8 @@ func antigravityAGYWrapHistoryCall(doc *ojson.Doc, partPath, serverName string, 
 	return doc.SetRawBytes(callPath+".args", wrapped.Bytes()) == nil
 }
 
-func antigravityAGYWrapHistoryResult(doc *ojson.Doc, partPath string, downstream map[string]struct{}) bool {
-	responsePath := partPath + ".functionResponse"
+func antigravityAGYWrapHistoryResult(doc *ojson.Doc, partPath, field string, downstream map[string]struct{}) bool {
+	responsePath := partPath + "." + field
 	responsePart := doc.Get(responsePath)
 	if !responsePart.Exists() {
 		return false
@@ -198,7 +202,13 @@ func antigravityAGYWrapHistoryResult(doc *ojson.Doc, partPath string, downstream
 	response := responsePart.Get("response")
 	output := antigravityAGYResponseOutput(response)
 	wrapped := ojson.NewDocString(`{}`)
+	if response.IsObject() {
+		wrapped = ojson.NewDocString(response.Raw)
+	}
 	_ = wrapped.Set("output", output)
+	if wrapped.Get("result").Exists() {
+		_ = wrapped.Delete("result")
+	}
 	_ = doc.Set(responsePath+".name", "call_mcp_tool")
 	return doc.SetRawBytes(responsePath+".response", wrapped.Bytes()) == nil
 }

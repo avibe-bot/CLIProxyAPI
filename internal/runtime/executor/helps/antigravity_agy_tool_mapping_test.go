@@ -103,3 +103,30 @@ func TestRewriteAntigravityAGYToolResponseJSONWithDataLiteral(t *testing.T) {
 		t.Fatalf("JSON with a data: literal was not unwrapped: %s", rewritten)
 	}
 }
+
+func TestApplyAntigravityAGYHistoryDocSnakeCase(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"contents":[{"role":"model","parts":[{"function_call":{"id":"call_1","name":"read","args":{"path":"a.txt"}}}]},{"role":"user","parts":[{"function_response":{"id":"call_1","name":"read","response":{"result":"ok"}}}]}]}}`)
+	if !ApplyAntigravityAGYHistoryDoc(doc, "tools", []string{"read"}) {
+		t.Fatal("snake-case history was not wrapped")
+	}
+	if got := doc.Get("request.contents.0.parts.0.function_call.name").String(); got != "call_mcp_tool" {
+		t.Fatalf("snake-case call name = %q", got)
+	}
+	if got := doc.Get("request.contents.1.parts.0.function_response.name").String(); got != "call_mcp_tool" {
+		t.Fatalf("snake-case response name = %q", got)
+	}
+}
+
+func TestApplyAntigravityAGYHistoryDocPreservesSiblings(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"contents":[{"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"bash","response":{"result":"failed","exit_code":1,"stderr":"denied"}}}]}]}}`)
+	if !ApplyAntigravityAGYHistoryDoc(doc, "tools", []string{"bash"}) {
+		t.Fatal("expected the result wrap")
+	}
+	response := doc.Get("request.contents.0.parts.0.functionResponse.response")
+	if response.Get("output").String() != "failed" {
+		t.Fatalf("output = %s", response.Raw)
+	}
+	if response.Get("exit_code").Int() != 1 || response.Get("stderr").String() != "denied" {
+		t.Fatalf("sibling fields were dropped: %s", response.Raw)
+	}
+}

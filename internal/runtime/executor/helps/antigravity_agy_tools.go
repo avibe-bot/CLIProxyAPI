@@ -291,11 +291,21 @@ func antigravityAGYToolSignature(params ojson.Result) string {
 		typ := antigravityAGYTypeName(schema.Get("type").String())
 		if enum := schema.Get("enum"); enum.IsArray() && len(enum.Array()) > 0 {
 			values := make([]string, 0, len(enum.Array()))
+			allStrings := true
 			enum.ForEach(func(_, value ojson.Result) bool {
-				values = append(values, "\""+value.String()+"\"")
+				if value.Type == ojson.String {
+					values = append(values, "\""+value.String()+"\"")
+				} else {
+					allStrings = false
+					values = append(values, value.Raw)
+				}
 				return true
 			})
-			typ = strings.Join(values, "|")
+			if allStrings {
+				typ = strings.Join(values, "|")
+			} else {
+				typ = typ + " (" + strings.Join(values, "|") + ")"
+			}
 		}
 		if strings.EqualFold(typ, "array") {
 			itemType := antigravityAGYTypeName(schema.Get("items.type").String())

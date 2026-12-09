@@ -84,3 +84,13 @@ func TestAntigravityAGYToolProfileReadsSnakeCaseParameters(t *testing.T) {
 		t.Fatalf("snake-case parameters_json_schema was not read: %s", profile.Catalog)
 	}
 }
+
+func TestAntigravityAGYToolCatalogPreservesNumericEnums(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[{"name":"set","description":"Set a value.","parameters":{"type":"OBJECT","properties":{"priority":{"type":"INTEGER","enum":[0,1]},"enabled":{"type":"BOOLEAN","enum":[true,false]}},"required":["priority"]}}]}]}}`)
+	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
+	for _, want := range []string{"priority: integer (0|1)", "enabled?: boolean (true|false)"} {
+		if !strings.Contains(profile.Catalog, want) {
+			t.Fatalf("catalog is missing %q: %s", want, profile.Catalog)
+		}
+	}
+}
