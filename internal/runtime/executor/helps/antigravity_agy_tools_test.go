@@ -137,3 +137,19 @@ func TestAntigravityAGYToolCatalogKeepsOversizedTools(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityAGYToolCatalogRendersNestedTypes(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[{"name":"locate","description":"Locate.","parameters":{"type":"OBJECT","properties":{
+		"location":{"type":"OBJECT","properties":{"latitude":{"type":"NUMBER"},"longitude":{"type":"NUMBER"}},"required":["latitude","longitude"]},
+		"waypoints":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"name":{"type":"STRING"}},"required":["name"]}}
+	},"required":["location","waypoints"]}}]}]}}`)
+	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
+	for _, want := range []string{
+		"location: {latitude: number, longitude: number}",
+		"waypoints: {name: string}[]",
+	} {
+		if !strings.Contains(profile.Catalog, want) {
+			t.Fatalf("catalog is missing %q: %s", want, profile.Catalog)
+		}
+	}
+}

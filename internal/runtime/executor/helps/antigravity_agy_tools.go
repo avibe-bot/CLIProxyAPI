@@ -338,8 +338,9 @@ func antigravityAGYToolSignature(params ojson.Result) string {
 	parts := make([]string, 0, len(keys))
 	for _, key := range keys {
 		schema := props.Get(ojson.Escape(key))
-		typ := antigravityAGYTypeName(schema.Get("type").String())
+		typ := antigravityAGYTypeDisplay(schema, 1)
 		if enum := schema.Get("enum"); enum.IsArray() && len(enum.Array()) > 0 {
+			declared := antigravityAGYTypeName(schema.Get("type").String())
 			values := make([]string, 0, len(enum.Array()))
 			allStrings := true
 			enum.ForEach(func(_, value ojson.Result) bool {
@@ -354,13 +355,7 @@ func antigravityAGYToolSignature(params ojson.Result) string {
 			if allStrings {
 				typ = strings.Join(values, "|")
 			} else {
-				typ = typ + " (" + strings.Join(values, "|") + ")"
-			}
-		}
-		if strings.EqualFold(typ, "array") {
-			itemType := antigravityAGYTypeName(schema.Get("items.type").String())
-			if itemType != "" {
-				typ = itemType + "[]"
+				typ = declared + " (" + strings.Join(values, "|") + ")"
 			}
 		}
 		suffix := ""
@@ -370,6 +365,55 @@ func antigravityAGYToolSignature(params ojson.Result) string {
 		parts = append(parts, key+suffix+": "+typ)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// antigravityAGYTypeDisplay renders nested object/array argument shapes so the
+// compact catalog keeps required nested fields instead of a bare object.
+func antigravityAGYTypeDisplay(schema ojson.Result, depth int) string {
+	typ := antigravityAGYTypeName(schema.Get("type").String())
+	if typ == "" {
+		return ""
+	}
+	if strings.EqualFold(typ, "array") {
+		if itemType := antigravityAGYTypeDisplay(schema.Get("items"), depth+1); itemType != "" {
+			return itemType + "[]"
+		}
+		return "array"
+	}
+	if !strings.EqualFold(typ, "object") || depth > 2 {
+		return typ
+	}
+	props := schema.Get("properties")
+	if !props.IsObject() {
+		return "object"
+	}
+	required := make(map[string]struct{})
+	schema.Get("required").ForEach(func(_, name ojson.Result) bool {
+		required[name.String()] = struct{}{}
+		return true
+	})
+	keys := make([]string, 0, len(props.Map()))
+	for key := range props.Map() {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		child := props.Get(ojson.Escape(key))
+		childType := antigravityAGYTypeDisplay(child, depth+1)
+		if childType == "" {
+			childType = "value"
+		}
+		suffix := ""
+		if _, ok := required[key]; !ok {
+			suffix = "?"
+		}
+		parts = append(parts, key+suffix+": "+childType)
+	}
+	if len(parts) == 0 {
+		return "object"
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
 }
 
 func antigravityAGYTypeName(raw string) string {
