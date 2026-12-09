@@ -758,7 +758,7 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 				reporter.ObserveResponseModel(p)
 
 				p = e.resolveWebSearchGroundingURLs(ctx, auth, baseURL, prepared.token, from, originalPayload, translated, p)
-				if antigravityContentProfileIsAGY(e.cfg) {
+				if antigravityAGYResponseMappingEnabled(e.cfg, selection.ID, translated) {
 					p = helps.RewriteAntigravityAGYToolResponse(p)
 				}
 				chunks := helps.TranslateStreamWithClaudeInputTokens(ctx, to, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translated, bytes.Clone(p), &param, claudeInputTokens)

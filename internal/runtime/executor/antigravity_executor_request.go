@@ -1805,6 +1805,20 @@ func antigravityContentProfileIsAGY(cfg *config.Config) bool {
 	return cfg != nil && strings.EqualFold(strings.TrimSpace(cfg.Antigravity.ContentProfile), "agy")
 }
 
+// antigravityAGYResponseMappingEnabled mirrors the request-side conditions:
+// the profile must be on, the upstream model must be Gemini, and the request
+// must be an agent request whose tools were wrapped.
+func antigravityAGYResponseMappingEnabled(cfg *config.Config, model string, payload []byte) bool {
+	if !antigravityContentProfileIsAGY(cfg) {
+		return false
+	}
+	if !strings.Contains(strings.ToLower(model), "gemini") {
+		return false
+	}
+	requestType := strings.TrimSpace(ojson.GetBytesNoCopy(payload, "requestType").String())
+	return isAntigravityAgentRequestType(requestType)
+}
+
 // antigravityCLIProfileActive reports whether this request uses the CLI
 // identity. An explicit credential user_agent is authoritative: an
 // antigravity/cli/... UA selects the CLI profile, while any other explicit UA

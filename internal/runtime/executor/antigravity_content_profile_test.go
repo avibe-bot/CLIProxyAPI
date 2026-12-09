@@ -219,3 +219,21 @@ func TestAntigravityContentProfileRewritesHistory(t *testing.T) {
 		t.Fatalf("history result was not wrapped: %s", result.Raw)
 	}
 }
+
+func TestAntigravityAGYResponseMappingGate(t *testing.T) {
+	cfg := &config.Config{Antigravity: config.AntigravityConfig{ClientProfile: "cli", ContentProfile: "agy"}}
+	agent := []byte(`{"requestType":"custom_agent","request":{"contents":[]}}`)
+	search := []byte(`{"requestType":"web_search","request":{"contents":[]}}`)
+	if !antigravityAGYResponseMappingEnabled(cfg, "gemini-3-flash", agent) {
+		t.Fatal("agent Gemini request should map responses")
+	}
+	if antigravityAGYResponseMappingEnabled(cfg, "gemini-3-flash", search) {
+		t.Fatal("web_search request must not map responses")
+	}
+	if antigravityAGYResponseMappingEnabled(cfg, "claude-sonnet-4-6", agent) {
+		t.Fatal("claude model must not map responses")
+	}
+	if antigravityAGYResponseMappingEnabled(&config.Config{}, "gemini-3-flash", agent) {
+		t.Fatal("profile off must not map responses")
+	}
+}

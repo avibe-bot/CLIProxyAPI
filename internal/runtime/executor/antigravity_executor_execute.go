@@ -802,7 +802,7 @@ unaryLegLoop:
 		recordAntigravityResponseThoughtSignatures(ctx, auth, rawResponseBody)
 	}
 	bodyBytes = e.resolveWebSearchGroundingURLs(ctx, auth, baseURL, prepared.token, from, originalPayload, translated, bodyBytes)
-	if antigravityContentProfileIsAGY(e.cfg) {
+	if antigravityAGYResponseMappingEnabled(e.cfg, selection.ID, translated) {
 		bodyBytes = helps.RewriteAntigravityAGYToolResponse(bodyBytes)
 	}
 	var param any
@@ -1573,7 +1573,7 @@ claudeLegLoop:
 	resp = cliproxyexecutor.Response{Payload: aggregatedPayload}
 
 	resp.Payload = e.resolveWebSearchGroundingURLs(ctx, auth, baseURL, prepared.token, from, originalPayload, translated, resp.Payload)
-	if antigravityContentProfileIsAGY(e.cfg) {
+	if antigravityAGYResponseMappingEnabled(e.cfg, selection.ID, translated) {
 		resp.Payload = helps.RewriteAntigravityAGYToolResponse(resp.Payload)
 	}
 	reporter.ObserveResponseModel(resp.Payload)

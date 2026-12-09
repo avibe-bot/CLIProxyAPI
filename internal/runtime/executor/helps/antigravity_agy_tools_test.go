@@ -76,3 +76,11 @@ func TestAntigravityAGYToolProfileFullCatalog(t *testing.T) {
 		t.Fatalf("full catalog should inline the schema: %s", profile.Catalog)
 	}
 }
+
+func TestAntigravityAGYToolProfileReadsSnakeCaseParameters(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[{"name":"read","description":"Read a file.","parameters_json_schema":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}}]}]}}`)
+	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
+	if !strings.Contains(profile.Catalog, "tools.read(path: string)") {
+		t.Fatalf("snake-case parameters_json_schema was not read: %s", profile.Catalog)
+	}
+}

@@ -205,6 +205,9 @@ func AntigravityAGYExtractToolsDoc(doc *ojson.Doc) []AntigravityAGYTool {
 				if !params.Exists() {
 					params = decl.Get("parametersJsonSchema")
 				}
+				if !params.Exists() {
+					params = decl.Get("parameters_json_schema")
+				}
 				out = append(out, AntigravityAGYTool{
 					Name:        name,
 					Description: strings.TrimSpace(decl.Get("description").String()),
