@@ -94,3 +94,46 @@ func TestAntigravityAGYToolCatalogPreservesNumericEnums(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityAGYToolProfilePreservesNativeTools(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"tools":[{"googleSearch":{}},{"functionDeclarations":[{"name":"read","description":"Read.","parameters":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}}]}]}}`)
+	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
+	if !doc.Get("request.tools.1.googleSearch").Exists() {
+		t.Fatalf("native googleSearch tool was dropped: %s", doc.Get("request.tools").Raw)
+	}
+	if doc.Get("request.tools.0.functionDeclarations.0.name").String() != "call_mcp_tool" {
+		t.Fatalf("function declarations were not replaced: %s", doc.Get("request.tools").Raw)
+	}
+	if len(profile.Servers) != 1 || len(profile.Servers[0].Tools) != 1 {
+		t.Fatalf("catalog should only list the function tool: %+v", profile.Servers)
+	}
+}
+
+func TestAntigravityAGYToolProfilePreservesMixedNativeKeys(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"tools":[{"googleSearch":{},"functionDeclarations":[{"name":"read","description":"Read.","parameters":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}}]}]}}`)
+	ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
+	found := false
+	doc.Get("request.tools").ForEach(func(_, tool ojson.Result) bool {
+		if tool.Get("googleSearch").Exists() {
+			found = true
+		}
+		return true
+	})
+	if !found {
+		t.Fatalf("mixed googleSearch key was dropped: %s", doc.Get("request.tools").Raw)
+	}
+}
+
+func TestAntigravityAGYToolCatalogKeepsOversizedTools(t *testing.T) {
+	big := strings.Repeat("x", 5000)
+	doc := ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[
+		{"name":"alpha","description":"` + big + `","parameters":{"type":"OBJECT","properties":{"p":{"type":"STRING"}},"required":["p"]}},
+		{"name":"beta","description":"Beta.","parameters":{"type":"OBJECT","properties":{"q":{"type":"STRING"}},"required":["q"]}}
+	]}]}}`)
+	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "full"})
+	for _, want := range []string{"tools.alpha", "tools.beta"} {
+		if !strings.Contains(profile.Catalog, want) {
+			t.Fatalf("catalog dropped %q after an oversized entry: %s", want, profile.Catalog)
+		}
+	}
+}

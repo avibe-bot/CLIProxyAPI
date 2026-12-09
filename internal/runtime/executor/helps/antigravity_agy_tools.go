@@ -44,6 +44,7 @@ func ApplyAntigravityAGYToolProfileDoc(doc *ojson.Doc, opts AntigravityAGYToolPr
 		return profile, false
 	}
 	tools := AntigravityAGYExtractToolsDoc(doc)
+	preservedTools := antigravityAGYPreservedTools(doc)
 	serverName := strings.TrimSpace(opts.ServerName)
 	if serverName == "" {
 		serverName = "tools"
@@ -126,6 +127,11 @@ func ApplyAntigravityAGYToolProfileDoc(doc *ojson.Doc, opts AntigravityAGYToolPr
 	if errSet := array.SetRawBytes("tools.0", container.Bytes()); errSet != nil {
 		return profile, false
 	}
+	for i, tool := range preservedTools {
+		if errSet := array.SetRawBytes("tools."+strconv.Itoa(i+1), []byte(tool)); errSet != nil {
+			return profile, false
+		}
+	}
 	if errSet := doc.SetRawBytes("request.tools", []byte(array.Get("tools").Raw)); errSet != nil {
 		return profile, false
 	}
@@ -175,6 +181,50 @@ func antigravityAGYDisableStreamingArgs(doc *ojson.Doc) {
 			_ = doc.Delete(path)
 		}
 	}
+}
+
+// antigravityAGYPreservedTools keeps native non-function tool entries
+// (googleSearch, urlContext, codeExecution, ...) while replacing downstream
+// function declarations. Mixed entries keep their non-function keys.
+func antigravityAGYPreservedTools(doc *ojson.Doc) []string {
+	if doc == nil {
+		return nil
+	}
+	tools := doc.Get("request.tools")
+	if !tools.IsArray() {
+		tools = doc.Get("tools")
+	}
+	if !tools.IsArray() {
+		return nil
+	}
+	out := make([]string, 0)
+	tools.ForEach(func(_, tool ojson.Result) bool {
+		if !tool.IsObject() {
+			return true
+		}
+		hasFunctions := tool.Get("functionDeclarations").Exists() || tool.Get("function_declarations").Exists()
+		if !hasFunctions {
+			out = append(out, tool.Raw)
+			return true
+		}
+		extra := ojson.NewDocString(`{}`)
+		hasExtra := false
+		tool.ForEach(func(key, val ojson.Result) bool {
+			name := key.String()
+			if name == "functionDeclarations" || name == "function_declarations" {
+				return true
+			}
+			if errSet := extra.SetRawBytes(name, []byte(val.Raw)); errSet == nil {
+				hasExtra = true
+			}
+			return true
+		})
+		if hasExtra {
+			out = append(out, string(extra.Bytes()))
+		}
+		return true
+	})
+	return out
 }
 
 // AntigravityAGYExtractToolsDoc returns the downstream function declarations.
@@ -253,13 +303,13 @@ func renderAntigravityAGYToolCatalog(serverName string, tools []AntigravityAGYTo
 	for _, tool := range tools {
 		line := "- " + serverName + "." + tool.Name + "(" + antigravityAGYToolSignature(tool.Parameters) + ")"
 		if desc := antigravityAGYFirstSentence(tool.Description); desc != "" {
+			if !strings.EqualFold(strings.TrimSpace(mode), "full") && len(desc) > 200 {
+				desc = desc[:200] + "…"
+			}
 			line += " — " + desc
 		}
 		if strings.EqualFold(strings.TrimSpace(mode), "full") && tool.Parameters.Exists() {
 			line += ": " + tool.Parameters.Raw
-		}
-		if b.Len()+len(line)+1 > 4096 {
-			break
 		}
 		b.WriteString(line)
 		b.WriteString("\n")
