@@ -1293,18 +1293,24 @@ var antigravityDeclarationContainers = []string{"functionDeclarations", "functio
 // array elements) survive verbatim, and changed nodes go through the same
 // sjson edits, scoped to one declaration.
 func sanitizeAntigravityToolSchemaDocumentForModel(payloadStr string, useAntigravitySchema, isClaudeModel bool) string {
-	toolSchemaCleaner := func(schema string, isParameterSchema bool) string {
+	toolSchemaCleaner := func(schema string, schemaKey string) string {
 		// Only declaration parameter schemas become Claude custom.input_schema upstream,
 		// so only they need Claude union flattening. Function return schemas keep the
 		// union-preserving cleaning like every other response-side schema.
-		if isClaudeModel && isParameterSchema {
+		if isClaudeModel && isParameterSchemaPath(schemaKey) {
 			return util.CleanJSONSchemaForAntigravityClaudeTool(schema, useAntigravitySchema)
+		}
+		// Gemini FunctionDeclaration.parameters and .response are proto Schema.
+		// AGY encodes those as protojson; JSON Schema carriers (*JsonSchema) stay
+		// on the JSON Schema dialect.
+		if isGeminiProtoSchemaPath(schemaKey) {
+			return util.CleanJSONSchemaForAntigravityGeminiProtoTool(schema, useAntigravitySchema)
 		}
 		return util.CleanJSONSchemaForAntigravityTool(schema, useAntigravitySchema)
 	}
-	cleanNestedToolSchema := func(schemaRaw string, isParameterSchema bool) string {
+	cleanNestedToolSchema := func(schemaRaw string, schemaKey string) string {
 		return cleanNestedSchema(func(schema string) string {
-			return toolSchemaCleaner(schema, isParameterSchema)
+			return toolSchemaCleaner(schema, schemaKey)
 		}, util.DedupeJSONSchemaRequired(schemaRaw))
 	}
 
@@ -1417,7 +1423,7 @@ func joinAntigravityElements(arrayIndex int, elements []ojson.Result, edits []an
 // the rename and schema cleaning to each declaration in isolation. It
 // reports whether any declaration actually changed so callers can keep the
 // original bytes when the array is already clean.
-func sanitizeAntigravityDeclarations(decls ojson.Result, clean func(schemaRaw string, isParameterSchema bool) string) (string, bool) {
+func sanitizeAntigravityDeclarations(decls ojson.Result, clean func(schemaRaw string, schemaKey string) string) (string, bool) {
 	elements := make([]ojson.Result, 0)
 	edits := make([]antigravityElementEdit, 0)
 	decls.ForEach(func(_, decl ojson.Result) bool {
@@ -1441,7 +1447,7 @@ func sanitizeAntigravityDeclarations(decls ojson.Result, clean func(schemaRaw st
 // used to run against the whole tools document: parametersJsonSchema is
 // renamed onto parameters first, then every object schema is cleaned in
 // place. Failed edits keep the declaration as-is and are only logged.
-func sanitizeAntigravityDeclaration(decl ojson.Result, clean func(schemaRaw string, isParameterSchema bool) string) string {
+func sanitizeAntigravityDeclaration(decl ojson.Result, clean func(schemaRaw string, schemaKey string) string) string {
 	declRaw := decl.Raw
 	if decl.Get("parametersJsonSchema").Exists() {
 		renamed, errRename := util.RenameKey(declRaw, "parametersJsonSchema", "parameters")
@@ -1459,7 +1465,7 @@ func sanitizeAntigravityDeclaration(decl ojson.Result, clean func(schemaRaw stri
 		if !schema.IsObject() {
 			continue
 		}
-		cleanedSchema := clean(schema.Raw, isParameterSchemaPath(key))
+		cleanedSchema := clean(schema.Raw, key)
 		if cleanedSchema == schema.Raw {
 			continue
 		}
@@ -1542,6 +1548,16 @@ func isParameterSchemaPath(schemaPath string) bool {
 		key = schemaPath[idx+1:]
 	}
 	return strings.HasPrefix(key, "parameters")
+}
+
+// isGeminiProtoSchemaPath reports FunctionDeclaration fields whose wire type is
+// proto Schema (protojson), not a JSON Schema carrier (*JsonSchema).
+func isGeminiProtoSchemaPath(schemaPath string) bool {
+	key := schemaPath
+	if idx := strings.LastIndex(schemaPath, "."); idx >= 0 {
+		key = schemaPath[idx+1:]
+	}
+	return key == "parameters" || key == "response"
 }
 
 func cleanAntigravitySchemasAtPaths(payloadStr string, schemaPaths []string, clean func(string) string) string {
