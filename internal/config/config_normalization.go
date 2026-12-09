@@ -543,6 +543,12 @@ func (cfg AntigravityConfig) Validate() error {
 		return fmt.Errorf("invalid %suser-agent-platform %q: expected host or a Go OS/architecture pair", prefix, cfg.UserAgentPlatform)
 	}
 
+	switch strings.ToLower(strings.TrimSpace(cfg.ClientProfile)) {
+	case "", "hub", "cli":
+	default:
+		return fmt.Errorf("invalid %sclient-profile %q: expected hub or cli", prefix, cfg.ClientProfile)
+	}
+
 	switch raw := strings.TrimSpace(cfg.TOSPauseWindow); strings.ToLower(raw) {
 	case "", "0", "off", "false", "none", "disabled":
 	default:

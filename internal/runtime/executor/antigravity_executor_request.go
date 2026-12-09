@@ -710,7 +710,8 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 	// rather than overwritten by freshly generated defaults.
 	helps.CanonicalizeAntigravitySessionIDDoc(doc)
 	helps.CanonicalizeAntigravityLabelsDoc(doc)
-	isAgent := geminiToAntigravityDocForAuthWithFailover(doc, selection, projectID, auth, reqOpts.preserveSafetySettings, reqOpts.crossAccountFailover, e.cfg != nil && e.cfg.Antigravity.StrictHubEnvelope, derivedSessionIDs...)
+	cliClientProfile := antigravityCLIProfileActive(auth, e.cfg)
+	isAgent := geminiToAntigravityDocForAuthWithClientProfile(doc, selection, projectID, auth, reqOpts.preserveSafetySettings, reqOpts.crossAccountFailover, e.cfg != nil && e.cfg.Antigravity.StrictHubEnvelope, cliClientProfile, derivedSessionIDs...)
 	if useAICode {
 		if !reqOpts.preserveSafetySettings {
 			_ = doc.Delete("request.safety_settings")
@@ -783,8 +784,15 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 					_ = doc.Set("request.toolConfig.functionCallingConfig.mode", "VALIDATED")
 				}
 			}
-		} else if selection.MaxOutputTokens == 0 {
+		} else if selection.MaxOutputTokens == 0 && !cliClientProfile {
+			// The CLI always states an output limit; keep a caller-provided one
+			// instead of deleting it when the catalog offers no variant limit.
 			stripAntigravityMaxOutputTokensDoc(doc)
+		}
+		if cliClientProfile {
+			if level := doc.Get("request.generationConfig.thinkingConfig.thinkingLevel"); level.Exists() && strings.TrimSpace(level.String()) != "" {
+				_ = doc.Set("request.generationConfig.thinkingConfig.includeThoughts", true)
+			}
 		}
 	}
 
@@ -1760,15 +1768,72 @@ func resolveHost(base string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(base, "https://"), "http://")
 }
 
-func resolveUserAgent(auth *cliproxyauth.Auth, cfgs ...*config.Config) string {
-	if len(cfgs) > 0 && cfgs[0] != nil && cfgs[0].Antigravity.UserAgentPlatform != "" && antigravityConfiguredUserAgent(auth) == "" {
-		return misc.AntigravityUserAgentForPlatform(cfgs[0].Antigravity.UserAgentPlatform)
+const (
+	antigravityClientProfileHub = "hub"
+	antigravityClientProfileCLI = "cli"
+)
+
+// antigravityClientProfile returns the upstream client family the executor
+// imitates for this request. The default stays the Hub desktop application;
+// "cli" switches generate/stream/token/model calls to the Antigravity CLI
+// (agy) identity and envelope.
+func antigravityClientProfile(cfg *config.Config) string {
+	if cfg == nil {
+		return antigravityClientProfileHub
 	}
-	return misc.AntigravityRequestUserAgent(antigravityConfiguredUserAgent(auth))
+	if strings.EqualFold(strings.TrimSpace(cfg.Antigravity.ClientProfile), antigravityClientProfileCLI) {
+		return antigravityClientProfileCLI
+	}
+	return antigravityClientProfileHub
+}
+
+func isAntigravityCLIClientProfile(cfg *config.Config) bool {
+	return antigravityClientProfile(cfg) == antigravityClientProfileCLI
+}
+
+// antigravityCLIProfileActive reports whether this request uses the CLI
+// identity. An explicit credential user_agent is authoritative: an
+// antigravity/cli/... UA selects the CLI profile, while any other explicit UA
+// keeps the Hub envelope.
+func antigravityCLIProfileActive(auth *cliproxyauth.Auth, cfg *config.Config) bool {
+	if configured := strings.ToLower(strings.TrimSpace(antigravityConfiguredUserAgent(auth))); configured != "" {
+		return strings.HasPrefix(configured, "antigravity/cli/")
+	}
+	return isAntigravityCLIClientProfile(cfg)
+}
+
+func resolveUserAgent(auth *cliproxyauth.Auth, cfgs ...*config.Config) string {
+	if configured := strings.TrimSpace(antigravityConfiguredUserAgent(auth)); configured != "" {
+		return misc.AntigravityRequestUserAgent(configured)
+	}
+	var cfg *config.Config
+	if len(cfgs) > 0 {
+		cfg = cfgs[0]
+	}
+	platform := ""
+	if cfg != nil {
+		platform = cfg.Antigravity.UserAgentPlatform
+	}
+	if isAntigravityCLIClientProfile(cfg) {
+		return misc.AntigravityCLIUserAgentForPlatform(platform)
+	}
+	if cfg != nil && platform != "" {
+		return misc.AntigravityUserAgentForPlatform(platform)
+	}
+	return misc.AntigravityUserAgent()
 }
 
 func resolveLoadCodeAssistUserAgent(auth *cliproxyauth.Auth, cfgs ...*config.Config) string {
-	return misc.AntigravityLoadCodeAssistUserAgent(resolveUserAgent(auth, cfgs...))
+	// Account/project negotiation stays on the Hub identity even under the CLI
+	// profile: it decides entitlement, and no CLI capture covers it yet.
+	if configured := strings.TrimSpace(antigravityConfiguredUserAgent(auth)); configured != "" {
+		return misc.AntigravityLoadCodeAssistUserAgent(configured)
+	}
+	platform := ""
+	if len(cfgs) > 0 && cfgs[0] != nil {
+		platform = cfgs[0].Antigravity.UserAgentPlatform
+	}
+	return misc.AntigravityLoadCodeAssistUserAgent(misc.AntigravityUserAgentForPlatform(platform))
 }
 
 func antigravityConfiguredUserAgent(auth *cliproxyauth.Auth) string {
@@ -1912,6 +1977,10 @@ func geminiToAntigravityDocForAuthWithOptions(doc *ojson.Doc, selection cliproxy
 }
 
 func geminiToAntigravityDocForAuthWithFailover(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, preserveSafetySettings, crossAccountFailover, strict bool, derivedSessionIDs ...string) bool {
+	return geminiToAntigravityDocForAuthWithClientProfile(doc, selection, projectID, auth, preserveSafetySettings, crossAccountFailover, strict, false, derivedSessionIDs...)
+}
+
+func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, preserveSafetySettings, crossAccountFailover, strict, cliClientProfile bool, derivedSessionIDs ...string) bool {
 	if doc == nil {
 		return false
 	}
@@ -1935,6 +2004,10 @@ func geminiToAntigravityDocForAuthWithFailover(doc *ojson.Doc, selection cliprox
 	case !reqTypeRes.Exists() || (reqTypeRes.Type == ojson.String && strings.TrimSpace(reqTypeRes.Str) == ""):
 		if isImageModel {
 			reqType = "image_gen"
+		} else if cliClientProfile {
+			// The Antigravity CLI runs a custom agent: its request type is
+			// custom_agent, and requestId uses the same prefix.
+			reqType = "custom_agent"
 		} else {
 			reqType = "agent"
 		}
@@ -2038,6 +2111,12 @@ func geminiToAntigravityDocForAuthWithFailover(doc *ojson.Doc, selection cliprox
 					_ = doc.Set("request.sessionId", helps.HashAntigravitySessionID([]byte(effectiveCascade)))
 				}
 			}
+			if cliClientProfile {
+				// The CLI always sends a positive signed 64-bit sessionId and
+				// tags its own trajectory source.
+				_ = doc.Set("request.sessionId", positiveAntigravitySessionID(doc.Get("request.sessionId").String()))
+				_ = doc.Set("request.labels.trajectory_source", "CORTEX_TRAJECTORY_SOURCE_CLI")
+			}
 		} else {
 			if strings.TrimSpace(doc.Get("request.labels.request_id").String()) == "" {
 				if aicodeReqID := strings.TrimSpace(doc.Get("request.labels." + ojson.Escape("X-Aicode-Request-Id")).String()); aicodeReqID != "" {
@@ -2093,6 +2172,21 @@ func scopeIncomingAntigravitySessionID(authID, incomingSessionID, derivedSession
 		return derivedSessionID
 	}
 	return helps.ScopeAntigravitySessionIDForAuth(authID, incomingSessionID)
+}
+
+// positiveAntigravitySessionID mirrors the Antigravity CLI's sessionId format:
+// a positive signed 64-bit decimal. Non-decimal values pass through unchanged.
+func positiveAntigravitySessionID(sessionID string) string {
+	sessionID = strings.TrimSpace(sessionID)
+	n, errParse := strconv.ParseInt(sessionID, 10, 64)
+	if errParse != nil || n >= 0 {
+		return sessionID
+	}
+	masked := n & 0x7FFFFFFFFFFFFFFF
+	if masked == 0 {
+		masked = 1
+	}
+	return strconv.FormatInt(masked, 10)
 }
 
 func generateImageGenRequestID() string {
