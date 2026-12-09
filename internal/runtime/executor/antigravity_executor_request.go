@@ -2119,7 +2119,23 @@ func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cl
 			// Canonical/derived session identity wins over a generic body value.
 			switch {
 			case derivedSessionID != "":
-				sessionID = helps.PositiveAntigravitySessionID(helps.HashAntigravitySessionID([]byte("agy-content:" + derivedSessionID)))
+				// session.Enrich canonicalizes an explicit body request.sessionId
+				// into canonical metadata; that derived value is a hash of our own
+				// wire ID, so hashing it again would move the key on every follow-up.
+				// Recognize the body-derived case and keep the incoming wire value;
+				// a header/execution-derived canonical session still wins.
+				fromBody := false
+				if incomingSessionID != "" {
+					if info, okInfo := cliproxysession.ExtractSessionInfo(nil, doc.Bytes(), nil); okInfo && info.SessionID != "" {
+						canonical := cliproxysession.BoundSessionIdentity(info.SessionID)
+						fromBody = canonical != "" && helps.AntigravitySessionIDForCanonicalSession(authID, canonical) == derivedSessionID
+					}
+				}
+				if fromBody {
+					sessionID = helps.PositiveAntigravitySessionID(incomingSessionID)
+				} else {
+					sessionID = helps.PositiveAntigravitySessionID(helps.HashAntigravitySessionID([]byte("agy-content:" + derivedSessionID)))
+				}
 			case incomingSessionID != "":
 				sessionID = helps.PositiveAntigravitySessionID(incomingSessionID)
 			case sessionID != "":
