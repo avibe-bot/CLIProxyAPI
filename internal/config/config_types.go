@@ -312,6 +312,20 @@ type AntigravityConfig struct {
 	ClientProfile     string `yaml:"client-profile,omitempty" json:"client-profile,omitempty"`
 	StrictHubEnvelope bool   `yaml:"strict-hub-envelope,omitempty" json:"strict-hub-envelope,omitempty"`
 
+	// ContentProfile selects the request-content emulation. "agy" reproduces
+	// the Antigravity CLI custom-agent system prompt and (in later phases) the
+	// MCP tool wrapper; it requires ClientProfile "cli" and Gemini models.
+	ContentProfile string `yaml:"content-profile,omitempty" json:"content-profile,omitempty"`
+	// AGYBuiltinTools controls the captured built-in tool declarations:
+	// "omit" (default) sends only call_mcp_tool, "client" also declares the
+	// four tools the downstream client must answer.
+	AGYBuiltinTools string `yaml:"agy-builtin-tools,omitempty" json:"agy-builtin-tools,omitempty"`
+	// AGYMCPServerName is the generated MCP server name in <mcp_servers>.
+	AGYMCPServerName string `yaml:"agy-mcp-server-name,omitempty" json:"agy-mcp-server-name,omitempty"`
+	// AGYToolCatalog controls the compact tool reference in <System Prompt>:
+	// "compact" (default), "off", or "full".
+	AGYToolCatalog string `yaml:"agy-tool-catalog,omitempty" json:"agy-tool-catalog,omitempty"`
+
 	// SensitiveWords is a list of words to obfuscate with invisible combining grapheme joiners in system instructions.
 	SensitiveWords []string `yaml:"sensitive-words,omitempty" json:"sensitive-words,omitempty"`
 

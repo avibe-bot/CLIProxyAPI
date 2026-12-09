@@ -712,6 +712,11 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 	helps.CanonicalizeAntigravityLabelsDoc(doc)
 	cliClientProfile := antigravityCLIProfileActive(auth, e.cfg)
 	isAgent := geminiToAntigravityDocForAuthWithClientProfile(doc, selection, projectID, auth, reqOpts.preserveSafetySettings, reqOpts.crossAccountFailover, e.cfg != nil && e.cfg.Antigravity.StrictHubEnvelope, cliClientProfile, derivedSessionIDs...)
+	if isAgent && antigravityContentProfileIsAGY(e.cfg) && strings.Contains(strings.ToLower(selection.ID), "gemini") {
+		// Phase 1: render the frozen AGY custom-agent system prompt. MCP tool
+		// wrapping and the generated server list land in a later phase.
+		_ = helps.ApplyAntigravityAGYSystemPromptDoc(doc, nil)
+	}
 	if useAICode {
 		if !reqOpts.preserveSafetySettings {
 			_ = doc.Delete("request.safety_settings")
@@ -1789,6 +1794,10 @@ func antigravityClientProfile(cfg *config.Config) string {
 
 func isAntigravityCLIClientProfile(cfg *config.Config) bool {
 	return antigravityClientProfile(cfg) == antigravityClientProfileCLI
+}
+
+func antigravityContentProfileIsAGY(cfg *config.Config) bool {
+	return cfg != nil && strings.EqualFold(strings.TrimSpace(cfg.Antigravity.ContentProfile), "agy")
 }
 
 // antigravityCLIProfileActive reports whether this request uses the CLI
