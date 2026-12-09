@@ -83,3 +83,27 @@ func TestAntigravityContentProfileSkipsClaudeModels(t *testing.T) {
 		t.Fatalf("claude model system prompt changed: %q", got)
 	}
 }
+
+func TestAntigravityContentProfileUsesStableSessionIDs(t *testing.T) {
+	auth := &cliproxyauth.Auth{ID: t.Name(), RegistrationEpoch: 1, Provider: "antigravity", Metadata: map[string]any{"project_id": "project-1"}}
+	cfg := &config.Config{Antigravity: config.AntigravityConfig{ClientProfile: "cli", ContentProfile: "agy"}}
+	firstPayload := []byte(`{"request":{"contents":[{"role":"user","parts":[{"text":"first"}]}]}}`)
+	_, firstBody, errFirst := (&AntigravityExecutor{cfg: cfg}).buildRequestDoc(context.Background(), auth, "token", "gemini-3-flash", ojson.NewDoc(firstPayload), true, "", "https://example.com")
+	if errFirst != nil {
+		t.Fatal(errFirst)
+	}
+	first := ojson.GetBytes(firstBody, "request.labels")
+	sessionID := ojson.GetBytes(firstBody, "request.sessionId").String()
+	secondPayload := []byte(`{"request":{"sessionId":"` + sessionID + `","contents":[{"role":"user","parts":[{"text":"second"}]}]}}`)
+	_, secondBody, errSecond := (&AntigravityExecutor{cfg: cfg}).buildRequestDoc(context.Background(), auth, "token", "gemini-3-flash", ojson.NewDoc(secondPayload), true, "", "https://example.com")
+	if errSecond != nil {
+		t.Fatal(errSecond)
+	}
+	second := ojson.GetBytes(secondBody, "request.labels")
+	if got := second.Get("cascade_id").String(); got != first.Get("cascade_id").String() {
+		t.Fatalf("content-profile follow-up cascade = %q, want %q", got, first.Get("cascade_id").String())
+	}
+	if got := second.Get("trajectory_id").String(); got != first.Get("trajectory_id").String() {
+		t.Fatalf("content-profile follow-up trajectory = %q, want %q", got, first.Get("trajectory_id").String())
+	}
+}
