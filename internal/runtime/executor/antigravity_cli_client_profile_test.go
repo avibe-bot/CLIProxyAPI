@@ -133,3 +133,36 @@ func TestAntigravityExplicitHubUserAgentKeepsHubEnvelope(t *testing.T) {
 		t.Fatalf("explicit Hub UA must not add trajectory_source: %s", got.Raw)
 	}
 }
+
+func TestAntigravityCLIProfileSessionIDOnlyFollowUpKeepsCascade(t *testing.T) {
+	auth := &cliproxyauth.Auth{ID: t.Name(), Provider: "antigravity", Metadata: map[string]any{"project_id": "project-1"}}
+	e := &AntigravityExecutor{cfg: &config.Config{Antigravity: config.AntigravityConfig{ClientProfile: "cli"}}}
+	firstPayload := []byte(`{"request":{"contents":[{"role":"user","parts":[{"text":"first"}]}]}}`)
+	_, firstBody, errFirst := e.buildRequestDoc(context.Background(), auth, "token", "gemini-4-neon-high", ojson.NewDoc(firstPayload), true, "", "https://example.com")
+	if errFirst != nil {
+		t.Fatal(errFirst)
+	}
+	first := ojson.GetBytes(firstBody, "request.labels")
+	cascade := first.Get("cascade_id").String()
+	trajectory := first.Get("trajectory_id").String()
+	sessionID := ojson.GetBytes(firstBody, "request.sessionId").String()
+	if cascade == "" || trajectory == "" || sessionID == "" {
+		t.Fatalf("first request is missing session identity: %s", firstBody)
+	}
+	if _, errParse := strconv.ParseInt(sessionID, 10, 64); errParse != nil {
+		t.Fatalf("sessionId = %q, want a decimal", sessionID)
+	}
+
+	secondPayload := []byte(`{"request":{"sessionId":"` + sessionID + `","contents":[{"role":"user","parts":[{"text":"second"}]}]}}`)
+	_, secondBody, errSecond := e.buildRequestDoc(context.Background(), auth, "token", "gemini-4-neon-high", ojson.NewDoc(secondPayload), true, "", "https://example.com")
+	if errSecond != nil {
+		t.Fatal(errSecond)
+	}
+	second := ojson.GetBytes(secondBody, "request.labels")
+	if got := second.Get("cascade_id").String(); got != cascade {
+		t.Fatalf("session-ID-only follow-up cascade = %q, want %q", got, cascade)
+	}
+	if got := second.Get("trajectory_id").String(); got != trajectory {
+		t.Fatalf("session-ID-only follow-up trajectory = %q, want %q", got, trajectory)
+	}
+}

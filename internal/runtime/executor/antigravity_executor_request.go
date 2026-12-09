@@ -2123,7 +2123,7 @@ func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cl
 			if cliClientProfile {
 				// The CLI always sends a positive signed 64-bit sessionId and
 				// tags its own trajectory source.
-				_ = doc.Set("request.sessionId", positiveAntigravitySessionID(doc.Get("request.sessionId").String()))
+				_ = doc.Set("request.sessionId", helps.PositiveAntigravitySessionID(doc.Get("request.sessionId").String()))
 				_ = doc.Set("request.labels.trajectory_source", "CORTEX_TRAJECTORY_SOURCE_CLI")
 			}
 		} else {
@@ -2181,21 +2181,6 @@ func scopeIncomingAntigravitySessionID(authID, incomingSessionID, derivedSession
 		return derivedSessionID
 	}
 	return helps.ScopeAntigravitySessionIDForAuth(authID, incomingSessionID)
-}
-
-// positiveAntigravitySessionID mirrors the Antigravity CLI's sessionId format:
-// a positive signed 64-bit decimal. Non-decimal values pass through unchanged.
-func positiveAntigravitySessionID(sessionID string) string {
-	sessionID = strings.TrimSpace(sessionID)
-	n, errParse := strconv.ParseInt(sessionID, 10, 64)
-	if errParse != nil || n >= 0 {
-		return sessionID
-	}
-	masked := n & 0x7FFFFFFFFFFFFFFF
-	if masked == 0 {
-		masked = 1
-	}
-	return strconv.FormatInt(masked, 10)
 }
 
 func generateImageGenRequestID() string {
