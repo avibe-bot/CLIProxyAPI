@@ -44,6 +44,10 @@ func TestResolveAntigravityTokenUserAgentKeepsHubIdentity(t *testing.T) {
 	if got := resolveAntigravityTokenUserAgent(auth, cfg); !strings.HasPrefix(got, "custom-ag/9.9") {
 		t.Fatalf("token UA = %q, want the explicit credential UA", got)
 	}
+	noPlatform := &internalconfig.Config{Antigravity: internalconfig.AntigravityConfig{ClientProfile: "cli"}}
+	if got := resolveAntigravityTokenUserAgent(auth, noPlatform); got != "" {
+		t.Fatalf("token UA without platform = %q, want empty", got)
+	}
 }
 
 func TestResolveAntigravityModelUserAgentExplicitCredentialWins(t *testing.T) {

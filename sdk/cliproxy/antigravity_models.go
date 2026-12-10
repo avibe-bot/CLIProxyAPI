@@ -892,7 +892,11 @@ func resolveAntigravityModelUserAgent(auth *coreauth.Auth, cfgs ...*config.Confi
 
 // resolveAntigravityTokenUserAgent preserves the pre-CLI-profile token
 // acquisition identity; the model probe UA must not leak into OAuth refresh.
+// The old call forwarded a credential UA only when a platform was configured.
 func resolveAntigravityTokenUserAgent(auth *coreauth.Auth, cfg *config.Config) string {
+	if cfg == nil || cfg.Antigravity.UserAgentPlatform == "" {
+		return ""
+	}
 	if auth != nil {
 		if auth.Attributes != nil {
 			if ua := strings.TrimSpace(auth.Attributes["user_agent"]); ua != "" {
@@ -905,10 +909,7 @@ func resolveAntigravityTokenUserAgent(auth *coreauth.Auth, cfg *config.Config) s
 			}
 		}
 	}
-	if cfg != nil && cfg.Antigravity.UserAgentPlatform != "" {
-		return misc.AntigravityUserAgentForPlatform(cfg.Antigravity.UserAgentPlatform)
-	}
-	return ""
+	return misc.AntigravityUserAgentForPlatform(cfg.Antigravity.UserAgentPlatform)
 }
 
 func resolveAntigravityAICodeModeWithConfig(cfg *config.Config) string {
