@@ -1,4 +1,4 @@
-name: CPA repair review round 2 (offline)
+name: CPA scoped replay projected-parts diagnostic
 
 on:
   push:
@@ -20,50 +20,32 @@ jobs:
         with:
           go-version: '1.26.10'
           cache: false
-      - name: Compare exact baseline and repair with loopback-only isolation
+      - name: Confirm projected-part drift against exact reviewed production bytes
         run: |
           set -euo pipefail
-          base=500921a17d1edb0901e4b15eee5682eaea05f49e
-          repair=eaae50ecda237b6f1fd270e16010702aabd67ec2
-          scratch=$(mktemp -d "$RUNNER_TEMP/cpa-repair.XXXXXX")
+          reviewed=8aedde0651bccf3d66a2ae03a06723269e5f71d7
+          fixture=internal/runtime/executor/antigravity_agy_replay_modes_test.go
+          workflow=.github/workflows/cpa-replay-review-round2.yml
+          test "$(git diff --name-only "$reviewed" HEAD)" = "$(printf '%s\n%s' "$workflow" "$fixture")"
+          echo "reviewed=$reviewed tree=$(git rev-parse "$reviewed^{tree}") fixture_sha256=$(sha256sum "$fixture" | cut -d ' ' -f 1)"
+          scratch=$(mktemp -d "$RUNNER_TEMP/cpa-parts.XXXXXX")
           go_bin=$(command -v go)
-          runner=$(id -un)
-          for entry in "base:$base" "repair:$repair"; do
-            label=${entry%%:*}
-            source=${entry#*:}
-            echo "${label}_source=$source tree=$(git rev-parse "$source^{tree}")"
-            git worktree add --detach "$scratch/$label" "$source"
-            cd "$scratch/$label"
-            env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org "$go_bin" mod download
-            cd - >/dev/null
-          done
-          offline() {
-            local loopback=$1
-            shift
-            sudo unshare --net -- bash -euc '
-              loopback=$1; runner=$2; shift 2
-              if [ "$loopback" = up ]; then ip link set dev lo up; fi
-              test "$(ip -o link show | awk -F ": " "{print \$2}")" = lo
-              test -z "$(ip route show default)"
-              test -z "$(ip -6 route show default)"
-              ip -brief link show lo
-              exec runuser -u "$runner" -- "$@"
-            ' _ "$loopback" "$runner" env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off GOSUMDB=off "$go_bin" "$@"
-          }
-          test_args=(-buildvcs=false -v -p 1 -count=1 -timeout=3m)
-          cd "$scratch/base"
-          echo 'BASELINE with loopback down: test must reproduce the archived failure'
-          if offline down test "${test_args[@]}" -run '^TestAntigravityReasoningReplayClearsOnInvalidSignature400$' ./internal/runtime/executor >"$scratch/base-down.log" 2>&1; then
-            printf '%s\n' 'Expected reproduction with loopback down; got success' >&2
+          env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org "$go_bin" mod download
+          if sudo unshare --net -- bash -euc '
+            test "$(ip -o link show | awk -F ": " "{print \$2}")" = lo
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            runner=$1; shift
+            exec runuser -u "$runner" -- "$@"
+          ' _ "$(id -un)" env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off GOSUMDB=off "$go_bin" test -buildvcs=false -v -p 1 -count=1 -timeout=3m -run '^TestAGYScopedReplayAcrossTurnsAndModes$' ./internal/runtime/executor >"$scratch/projection.log" 2>&1; then
+            tee /dev/null <"$scratch/projection.log"
+            printf '%s\n' 'Expected reviewed code to miss the documented two stream-origin cases' >&2
             exit 1
           fi
-          tee /dev/null <"$scratch/base-down.log"
-          grep -F 'invalid signature 400 should clear cached replay item' "$scratch/base-down.log"
-          echo 'BASELINE with loopback up: verify legacy clearing without external egress'
-          offline up test "${test_args[@]}" -run '^TestAntigravityReasoningReplayClearsOnInvalidSignature400$' ./internal/runtime/executor
-          cd "$scratch/repair"
-          echo 'REPAIR with loopback up: expanded suite and server build'
-          offline up test "${test_args[@]}" -run '^(TestAntigravityAGYAggregateRawRecordSurvivesNormalization|TestTwoTurnOfflineAggregate|TestAGYAggregateReplayRejectsAmbiguousOrChangedPair|TestAGYScopedReplay.*|TestAntigravity.*ReasoningReplay.*|TestAntigravity.*SignatureOwnership.*|TestAntigravityExecuteClaudeNonStreamCleanEOFWithoutFinishReasonCommitsReasoningReplay|TestRewriteAntigravityAGYToolResponse.*)$' ./internal/cache ./internal/runtime/executor ./internal/runtime/executor/helps
-          offline up build -buildvcs=false -p 1 -o "$scratch/proxy-test-output" ./cmd/server
-          test -x "$scratch/proxy-test-output"
-          echo 'Exact repair server build succeeded'
+          tee /dev/null <"$scratch/projection.log"
+          test "$(grep -Fc 'wrong replay correlation or opaque marker' "$scratch/projection.log")" -eq 2
+          grep -F -- '--- FAIL: TestAGYScopedReplayAcrossTurnsAndModes/stream-aggregate-stream' "$scratch/projection.log"
+          grep -F -- '--- FAIL: TestAGYScopedReplayAcrossTurnsAndModes/stream-unary-stream' "$scratch/projection.log"
+          grep -F -- '--- PASS: TestAGYScopedReplayAcrossTurnsAndModes/aggregate-stream-aggregate' "$scratch/projection.log"
+          grep -F -- '--- PASS: TestAGYScopedReplayAcrossTurnsAndModes/unary-stream-unary' "$scratch/projection.log"
+          echo 'Reproduced exact reviewed code rejecting otherwise unchanged caller-visible, coalesced stream prefix'
