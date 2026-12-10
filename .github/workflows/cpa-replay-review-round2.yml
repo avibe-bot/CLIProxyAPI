@@ -1,4 +1,4 @@
-name: CPA repair review round 2 (offline) (offline)
+name: CPA repair review round 2 (offline)
 
 on:
   push:
@@ -30,4 +30,4 @@ jobs:
           go_bin=$(command -v go)
           cd "$scratch/src"
           env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org "$go_bin" mod download
-          sudo unshare --net -- env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off GOSUMDB=off "$go_bin" test -buildvcs=false -v -p 1 -count=1 -timeout=3m -run '^(TestAntigravityAGYAggregateRawRecordSurvivesNormalization|TestTwoTurnOfflineAggregate|TestAGYAggregateReplayRejectsAmbiguousOrChangedPair|TestAGYScopedReplayAcrossTurnsAndModes|TestAntigravityReasoningReplayAttachesDetachedSignatureToFunctionCall|TestAntigravityExecuteClaudeNonStreamCleanEOFWithoutFinishReasonCommitsReasoningReplay|TestRewriteAntigravityAGYToolResponse.*)$' ./internal/cache ./internal/runtime/executor ./internal/runtime/executor/helps
+          sudo unshare --net -- env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off GOSUMDB=off "$go_bin" test -buildvcs=false -v -p 1 -count=1 -timeout=3m -run '^(TestAntigravityAGYAggregateRawRecordSurvivesNormalization|TestTwoTurnOfflineAggregate|TestAGYAggregateReplayRejectsAmbiguousOrChangedPair|TestAGYScopedReplay.*|TestAntigravity.*ReasoningReplay.*|TestAntigravity.*SignatureOwnership.*|TestAntigravityExecuteClaudeNonStreamCleanEOFWithoutFinishReasonCommitsReasoningReplay|TestRewriteAntigravityAGYToolResponse.*)$' ./internal/cache ./internal/runtime/executor ./internal/runtime/executor/helps
