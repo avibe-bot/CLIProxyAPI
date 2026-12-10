@@ -1,0 +1,33 @@
+name: CPA repair review round 2 (offline) (offline)
+
+on:
+  push:
+    branches: [diag/cpa-replay-review-round2]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.10'
+          cache: false
+      - name: Check the exact repair source without network egress
+        run: |
+          set -euo pipefail
+          repair=$(git rev-parse HEAD^)
+          echo "repair_source=$repair tree=$(git rev-parse "$repair^{tree}")"
+          scratch=$(mktemp -d "$RUNNER_TEMP/cpa-repair.XXXXXX")
+          git worktree add --detach "$scratch/src" "$repair"
+          go_bin=$(command -v go)
+          cd "$scratch/src"
+          env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org "$go_bin" mod download
+          sudo unshare --net -- env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off GOSUMDB=off "$go_bin" test -buildvcs=false -v -p 1 -count=1 -timeout=3m -run '^(TestAntigravityAGYAggregateRawRecordSurvivesNormalization|TestTwoTurnOfflineAggregate|TestAGYAggregateReplayRejectsAmbiguousOrChangedPair|TestAGYScopedReplayAcrossTurnsAndModes|TestAntigravityReasoningReplayAttachesDetachedSignatureToFunctionCall|TestAntigravityExecuteClaudeNonStreamCleanEOFWithoutFinishReasonCommitsReasoningReplay|TestRewriteAntigravityAGYToolResponse.*)$' ./internal/cache ./internal/runtime/executor ./internal/runtime/executor/helps
