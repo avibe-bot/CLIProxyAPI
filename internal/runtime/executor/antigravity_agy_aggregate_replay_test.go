@@ -204,7 +204,20 @@ func TestTwoTurnOfflineAggregate(t *testing.T) {
 			foreignWire, foreign := turn("phase2-foreign-control", "other-owner", conversation, next, textSSE)
 			otherSessionWire, otherSession := turn("phase2-other-session-control", "owner", "fixture-unrelated-conversation", next, textSSE)
 			wire2, second := turn("phase2-same-owner", "owner", conversation, next, textSSE)
-			extra := len(dispatch(second)) + len(dispatch(foreign)) + len(dispatch(otherSession))
+			internalcache.ClearAntigravityCredentialSignatures()
+			evictedWire, evicted := turn("phase2-evicted-lease-control", "owner", conversation, next, textSSE)
+			if profile == "agy" {
+				for i, rejectedWire := range [][]byte{foreignWire, otherSessionWire, evictedWire} {
+					for _, row := range ojson.GetBytes(rejectedWire, "request.contents").Array() {
+						for _, part := range row.Get("parts").Array() {
+							if part.Get("functionCall.id").String() == callID || part.Get("functionResponse.id").String() == callID || part.Get("thoughtSignature").String() == sig {
+								t.Fatalf("denied control %d restored native correlation or opaque marker", i)
+							}
+						}
+					}
+				}
+			}
+			extra := len(dispatch(second)) + len(dispatch(foreign)) + len(dispatch(otherSession)) + len(dispatch(evicted))
 			ledger, ledgerErr := os.ReadFile(file)
 			executions := len(strings.Fields(string(ledger)))
 			wireText := string(wire2)

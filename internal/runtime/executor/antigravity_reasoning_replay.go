@@ -1129,7 +1129,7 @@ func applyAntigravityAGYAggregateReplay(ctx context.Context, doc *ojson.Doc, ite
 		if !ok {
 			continue
 		}
-		name, args, projected := helps.AntigravityAGYProjectedToolCall(ojson.ParseBytes(callBytes))
+		name, args, projected := helps.AntigravityAGYReplayProjection(ojson.ParseBytes(callBytes))
 		id := item.Get("call_id").String()
 		sig := item.Get("thoughtSignature").String()
 		if !projected || !declared[name] || id == "" || nativeIDs[id] != 1 || util.IsGeminiClaudeToolUseID(id) || item.Get("contextHash").String() == "" {
@@ -4024,7 +4024,7 @@ func (a *antigravityReasoningReplayAccumulator) recordCompletedFunctionCall(pi i
 	item := buildAntigravityFunctionCallPartItem(a.contentIndex, pi, occurrence, fc, signature)
 	if len(item) > 0 {
 		if a.agyProjectedCalls && fc.Get("id").String() != "" && a.responseContextHash != "" {
-			if _, _, projected := helps.AntigravityAGYProjectedToolCall(fc); projected {
+			if _, _, projected := helps.AntigravityAGYReplayProjection(fc); projected {
 				doc := ojson.NewDoc(item)
 				_ = doc.Set("type", antigravityAGYAggregateCall)
 				item = doc.Bytes()

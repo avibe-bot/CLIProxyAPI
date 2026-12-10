@@ -19,6 +19,40 @@ import (
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
+func TestAGYScopedReplayRequiresClaudeAndBoundConversation(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Antigravity.ContentProfile = "agy"
+	executor := NewAntigravityExecutor(cfg)
+	for _, tc := range []struct {
+		name, body string
+		from, to   sdktranslator.Format
+		session    string
+		noOwner    bool
+		want       bool
+	}{
+		{name: "claude with conversation", from: sdktranslator.FormatClaude, session: "fixture", want: true},
+		{name: "claude without credential scope", from: sdktranslator.FormatClaude, session: "fixture", noOwner: true},
+		{name: "claude absent conversation", from: sdktranslator.FormatClaude},
+		{name: "claude prompt cache is not a conversation", from: sdktranslator.FormatClaude, body: `{"prompt_cache_key":"fixture"}`},
+		{name: "gemini stays on legacy path", from: sdktranslator.FormatGemini, session: "fixture"},
+		{name: "openai stays on legacy path", from: sdktranslator.FormatOpenAI, session: "fixture"},
+		{name: "mixed projection stays on legacy path", from: sdktranslator.FormatClaude, to: sdktranslator.FormatOpenAI, session: "fixture"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := cliproxyexecutor.Options{SourceFormat: tc.from, ResponseFormat: tc.to, Headers: http.Header{"Session-Id": {tc.session}}}
+			ctx := context.Background()
+			if !tc.noOwner {
+				ctx = internalcache.WithSignatureCacheScope(ctx, "fixture-owner")
+			}
+			ctx = executor.withAntigravityAGYScopedReplay(ctx, cliproxyexecutor.Request{Payload: []byte(tc.body)}, opts, "gemini-3-pro")
+			_, strict := ctx.Value(antigravityAGYAggregateReplayKey{}).(string)
+			if strict != tc.want {
+				t.Fatalf("strict replay active=%t, want %t", strict, tc.want)
+			}
+		})
+	}
+}
+
 func TestAGYScopedReplayAcrossTurnsAndModes(t *testing.T) {
 	for _, tc := range []struct {
 		name, model string
@@ -53,8 +87,8 @@ func TestAGYScopedReplayAcrossTurnsAndModes(t *testing.T) {
 			response := func(parts string) string {
 				return fmt.Sprintf(`{"response":{"candidates":[{"content":{"role":"model","parts":[%s]},"finishReason":"STOP"}],"modelVersion":%q,"responseId":"fixture"}}`, parts, tc.model)
 			}
-			callWithMarker := func(id, sig string) string {
-				return fmt.Sprintf(`{"thoughtSignature":%q,"text":""}`, sig) + "," + wrapped(id)
+			detachedMarker := func(sig string) string {
+				return fmt.Sprintf(`{"thoughtSignature":%q,"text":""}`, sig)
 			}
 			turn := func(stage string, stream bool, payload string, frames string) (ojson.Result, []string) {
 				t.Helper()
@@ -172,7 +206,7 @@ func TestAGYScopedReplayAcrossTurnsAndModes(t *testing.T) {
 			}
 			appendPair(ids, 1)
 			// B's signature arrives in a detached part after the call, not before.
-			second := wrapped("native-B") + "," + strings.SplitN(callWithMarker("native-B", sigB), ",{\"functionCall\"", 2)[0]
+			second := wrapped("native-B") + "," + detachedMarker(sigB)
 			wire, ids := turn("second", tc.stream[1], request.String(), response(second))
 			assertPairs(wire, map[string]string{"native-A": sigA, "native-sibling": ""})
 			if len(ids) != 1 {

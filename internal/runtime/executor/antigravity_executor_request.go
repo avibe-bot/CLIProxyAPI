@@ -1943,7 +1943,8 @@ func antigravityContentProfileIsAGY(cfg *config.Config) bool {
 func (e *AntigravityExecutor) withAntigravityAGYScopedReplay(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, model string) context.Context {
 	// Reuse the authenticated scope and the existing Claude-facing replay
 	// identity. Do not opt other caller projections into this strict ledger.
-	if !antigravityContentProfileIsAGY(e.cfg) || !strings.Contains(strings.ToLower(model), "gemini") ||
+	owner, bound := cache.SignatureCacheScope(ctx)
+	if !bound || owner == "" || !antigravityContentProfileIsAGY(e.cfg) || !strings.Contains(strings.ToLower(model), "gemini") ||
 		opts.SourceFormat != sdktranslator.FormatClaude || cliproxyexecutor.ResponseFormatOrSource(opts) != sdktranslator.FormatClaude {
 		return ctx
 	}
