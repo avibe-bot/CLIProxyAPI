@@ -872,8 +872,20 @@ func resolveAntigravityModelUserAgent(auth *coreauth.Auth, cfgs ...*config.Confi
 	if configured != "" {
 		return misc.AntigravityRequestUserAgent(configured)
 	}
-	if len(cfgs) > 0 && cfgs[0] != nil && cfgs[0].Antigravity.UserAgentPlatform != "" {
-		return misc.AntigravityUserAgentForPlatform(cfgs[0].Antigravity.UserAgentPlatform)
+	var cfg *config.Config
+	if len(cfgs) > 0 {
+		cfg = cfgs[0]
+	}
+	if cfg != nil && strings.EqualFold(strings.TrimSpace(cfg.Antigravity.ClientProfile), "cli") {
+		// Catalog and capability probes are model requests: under the CLI
+		// profile they must carry the same identity as generate and stream.
+		if cfg.Antigravity.UserAgentPlatform != "" {
+			return misc.AntigravityCLIUserAgentForPlatform(cfg.Antigravity.UserAgentPlatform)
+		}
+		return misc.AntigravityCLIUserAgent()
+	}
+	if cfg != nil && cfg.Antigravity.UserAgentPlatform != "" {
+		return misc.AntigravityUserAgentForPlatform(cfg.Antigravity.UserAgentPlatform)
 	}
 	return antigravityModelUserAgent()
 }
