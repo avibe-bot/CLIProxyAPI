@@ -1,4 +1,4 @@
-name: CPA scoped replay projected-parts diagnostic
+name: CPA scoped replay round three draft (offline)
 
 on:
   push:
@@ -20,32 +20,22 @@ jobs:
         with:
           go-version: '1.26.10'
           cache: false
-      - name: Confirm projected-part drift against exact reviewed production bytes
+      - name: Verify the isolated draft with local loopback only
         run: |
           set -euo pipefail
-          reviewed=8aedde0651bccf3d66a2ae03a06723269e5f71d7
-          fixture=internal/runtime/executor/antigravity_agy_replay_modes_test.go
-          workflow=.github/workflows/cpa-replay-review-round2.yml
-          test "$(git diff --name-only "$reviewed" HEAD)" = "$(printf '%s\n%s' "$workflow" "$fixture")"
-          echo "reviewed=$reviewed tree=$(git rev-parse "$reviewed^{tree}") fixture_sha256=$(sha256sum "$fixture" | cut -d ' ' -f 1)"
+          repair=$(git rev-parse HEAD^)
+          echo "repair=$repair tree=$(git rev-parse "$repair^{tree}")"
           scratch=$(mktemp -d "$RUNNER_TEMP/cpa-parts.XXXXXX")
+          git worktree add --detach "$scratch/repair" "$repair"
           go_bin=$(command -v go)
+          runner=$(id -un)
+          cd "$scratch/repair"
           env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org "$go_bin" mod download
-          if sudo unshare --net -- bash -euc '
+          sudo unshare --net -- bash -euc '
+            ip link set dev lo up
             test "$(ip -o link show | awk -F ": " "{print \$2}")" = lo
             test -z "$(ip route show default)"
             test -z "$(ip -6 route show default)"
             runner=$1; shift
             exec runuser -u "$runner" -- "$@"
-          ' _ "$(id -un)" env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off GOSUMDB=off "$go_bin" test -buildvcs=false -v -p 1 -count=1 -timeout=3m -run '^TestAGYScopedReplayAcrossTurnsAndModes$' ./internal/runtime/executor >"$scratch/projection.log" 2>&1; then
-            tee /dev/null <"$scratch/projection.log"
-            printf '%s\n' 'Expected reviewed code to miss the documented two stream-origin cases' >&2
-            exit 1
-          fi
-          tee /dev/null <"$scratch/projection.log"
-          test "$(grep -Fc 'wrong replay correlation or opaque marker' "$scratch/projection.log")" -eq 2
-          grep -F -- '--- FAIL: TestAGYScopedReplayAcrossTurnsAndModes/stream-aggregate-stream' "$scratch/projection.log"
-          grep -F -- '--- FAIL: TestAGYScopedReplayAcrossTurnsAndModes/stream-unary-stream' "$scratch/projection.log"
-          grep -F -- '--- PASS: TestAGYScopedReplayAcrossTurnsAndModes/aggregate-stream-aggregate' "$scratch/projection.log"
-          grep -F -- '--- PASS: TestAGYScopedReplayAcrossTurnsAndModes/unary-stream-unary' "$scratch/projection.log"
-          echo 'Reproduced exact reviewed code rejecting otherwise unchanged caller-visible, coalesced stream prefix'
+          ' _ "$runner" env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off GOSUMDB=off "$go_bin" test -buildvcs=false -v -p 1 -count=1 -timeout=3m -run '^(TestAntigravityAGYAggregateRawRecordSurvivesNormalization|TestTwoTurnOfflineAggregate|TestAGYAggregateReplayRejectsAmbiguousOrChangedPair|TestAGYScopedReplay.*|TestAntigravity.*ReasoningReplay.*|TestAntigravity.*SignatureOwnership.*|TestAntigravityExecuteClaudeNonStreamCleanEOFWithoutFinishReasonCommitsReasoningReplay|TestRewriteAntigravityAGYToolResponse.*)$' ./internal/cache ./internal/runtime/executor ./internal/runtime/executor/helps
