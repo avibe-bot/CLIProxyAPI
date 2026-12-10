@@ -36,12 +36,17 @@ func TestAGYAggregateReplayRejectsAmbiguousOrChangedPair(t *testing.T) {
 	_ = raw.Set("type", antigravityAGYAggregateCall)
 	_ = raw.Set("contextHash", newAntigravityReplayRequestIndex(original.Bytes()).contextFingerprint(1))
 	ctx := context.WithValue(internalcache.WithSignatureCacheScope(context.Background(), "fixture-owner"), antigravityAGYAggregateReplayKey{}, "tools")
+	internalcache.ClearAntigravityCredentialSignatures()
+	internalcache.RecordAntigravityCredentialSignatureContext(ctx, "fixture-owner", sig)
+	t.Cleanup(internalcache.ClearAntigravityCredentialSignatures)
 	for _, tt := range []struct {
-		name  string
-		edit  func(*ojson.Doc)
-		allow bool
+		name    string
+		edit    func(*ojson.Doc)
+		unowned bool
+		allow   bool
 	}{
 		{name: "exact pair", allow: true},
+		{name: "evicted ownership", unowned: true},
 		{name: "changed args", edit: func(d *ojson.Doc) { _ = d.Set(callPath+".args.priority", 2) }},
 		{name: "changed call ID", edit: func(d *ojson.Doc) { _ = d.Set(callPath+".id", "other-call") }},
 		{name: "wrong result ID", edit: func(d *ojson.Doc) { _ = d.Set(resultPath+".id", "other-call") }},
@@ -59,16 +64,20 @@ func TestAGYAggregateReplayRejectsAmbiguousOrChangedPair(t *testing.T) {
 			if tt.edit != nil {
 				tt.edit(doc)
 			}
-			out, kept := applyAntigravityAGYAggregateReplay(ctx, doc, doc.Bytes(), [][]byte{raw.Bytes()})
-			if (len(kept) == 1) != tt.allow || strings.Contains(string(out), sig) != tt.allow {
+			want := ojson.NewDoc(doc.Bytes())
+			if tt.unowned {
+				internalcache.ClearAntigravityCredentialSignatures()
+				defer internalcache.RecordAntigravityCredentialSignatureContext(ctx, "fixture-owner", sig)
+			}
+			kept := applyAntigravityAGYAggregateReplay(ctx, doc, [][]byte{raw.Bytes()})
+			if (len(kept) == 1) != tt.allow || strings.Contains(doc.String(), sig) != tt.allow {
 				t.Fatalf("restored=%t, want %t", len(kept) == 1, tt.allow)
 			}
-			want := ojson.NewDoc(doc.Bytes())
 			if tt.allow {
 				_ = want.Set(callPath+".id", id)
 				_ = want.Set(resultPath+".id", id)
 			}
-			if ojson.GetBytes(out, callPath).Raw != want.Get(callPath).Raw || ojson.GetBytes(out, resultPath).Raw != want.Get(resultPath).Raw {
+			if doc.Get(callPath).Raw != want.Get(callPath).Raw || doc.Get(resultPath).Raw != want.Get(resultPath).Raw {
 				t.Fatal("opaque replay changed the call/result beyond authorized native-ID correlation")
 			}
 		})

@@ -70,12 +70,18 @@ func AntigravityAGYProjectedToolCall(call ojson.Result) (name, arguments string,
 		return "", "", false
 	}
 	args := call.Get("args")
+	if !args.IsObject() {
+		return "", "", false
+	}
 	name = strings.TrimSpace(args.Get("ToolName").String())
 	if name == "" {
 		return "", "", false
 	}
 	arguments = "{}"
 	if value := args.Get("Arguments"); value.Exists() {
+		if !value.IsObject() {
+			return "", "", false
+		}
 		arguments = value.Raw
 	}
 	return name, arguments, true
