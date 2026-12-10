@@ -20,14 +20,50 @@ jobs:
         with:
           go-version: '1.26.10'
           cache: false
-      - name: Check the exact repair source without network egress
+      - name: Compare exact baseline and repair with loopback-only isolation
         run: |
           set -euo pipefail
-          repair=$(git rev-parse HEAD^)
-          echo "repair_source=$repair tree=$(git rev-parse "$repair^{tree}")"
+          base=500921a17d1edb0901e4b15eee5682eaea05f49e
+          repair=eaae50ecda237b6f1fd270e16010702aabd67ec2
           scratch=$(mktemp -d "$RUNNER_TEMP/cpa-repair.XXXXXX")
-          git worktree add --detach "$scratch/src" "$repair"
           go_bin=$(command -v go)
-          cd "$scratch/src"
-          env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org "$go_bin" mod download
-          sudo unshare --net -- env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off GOSUMDB=off "$go_bin" test -buildvcs=false -v -p 1 -count=1 -timeout=3m -run '^(TestAntigravityAGYAggregateRawRecordSurvivesNormalization|TestTwoTurnOfflineAggregate|TestAGYAggregateReplayRejectsAmbiguousOrChangedPair|TestAGYScopedReplay.*|TestAntigravity.*ReasoningReplay.*|TestAntigravity.*SignatureOwnership.*|TestAntigravityExecuteClaudeNonStreamCleanEOFWithoutFinishReasonCommitsReasoningReplay|TestRewriteAntigravityAGYToolResponse.*)$' ./internal/cache ./internal/runtime/executor ./internal/runtime/executor/helps
+          runner=$(id -un)
+          for entry in "base:$base" "repair:$repair"; do
+            label=${entry%%:*}
+            source=${entry#*:}
+            echo "${label}_source=$source tree=$(git rev-parse "$source^{tree}")"
+            git worktree add --detach "$scratch/$label" "$source"
+            cd "$scratch/$label"
+            env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org "$go_bin" mod download
+            cd - >/dev/null
+          done
+          offline() {
+            local loopback=$1
+            shift
+            sudo unshare --net -- bash -euc '
+              loopback=$1; runner=$2; shift 2
+              if [ "$loopback" = up ]; then ip link set dev lo up; fi
+              test "$(ip -o link show | awk -F ": " "{print \$2}")" = lo
+              test -z "$(ip route show default)"
+              test -z "$(ip -6 route show default)"
+              ip -brief link show lo
+              exec runuser -u "$runner" -- "$@"
+            ' _ "$loopback" "$runner" env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off GOSUMDB=off "$go_bin" "$@"
+          }
+          test_args=(-buildvcs=false -v -p 1 -count=1 -timeout=3m)
+          cd "$scratch/base"
+          echo 'BASELINE with loopback down: test must reproduce the archived failure'
+          if offline down test "${test_args[@]}" -run '^TestAntigravityReasoningReplayClearsOnInvalidSignature400$' ./internal/runtime/executor >"$scratch/base-down.log" 2>&1; then
+            printf '%s\n' 'Expected reproduction with loopback down; got success' >&2
+            exit 1
+          fi
+          tee /dev/null <"$scratch/base-down.log"
+          grep -F 'invalid signature 400 should clear cached replay item' "$scratch/base-down.log"
+          echo 'BASELINE with loopback up: verify legacy clearing without external egress'
+          offline up test "${test_args[@]}" -run '^TestAntigravityReasoningReplayClearsOnInvalidSignature400$' ./internal/runtime/executor
+          cd "$scratch/repair"
+          echo 'REPAIR with loopback up: expanded suite and server build'
+          offline up test "${test_args[@]}" -run '^(TestAntigravityAGYAggregateRawRecordSurvivesNormalization|TestTwoTurnOfflineAggregate|TestAGYAggregateReplayRejectsAmbiguousOrChangedPair|TestAGYScopedReplay.*|TestAntigravity.*ReasoningReplay.*|TestAntigravity.*SignatureOwnership.*|TestAntigravityExecuteClaudeNonStreamCleanEOFWithoutFinishReasonCommitsReasoningReplay|TestRewriteAntigravityAGYToolResponse.*)$' ./internal/cache ./internal/runtime/executor ./internal/runtime/executor/helps
+          offline up build -buildvcs=false -p 1 -o "$scratch/proxy-test-output" ./cmd/server
+          test -x "$scratch/proxy-test-output"
+          echo 'Exact repair server build succeeded'
