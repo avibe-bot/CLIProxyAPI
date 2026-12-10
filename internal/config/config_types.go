@@ -316,10 +316,6 @@ type AntigravityConfig struct {
 	// the Antigravity CLI custom-agent system prompt and (in later phases) the
 	// MCP tool wrapper; it requires ClientProfile "cli" and Gemini models.
 	ContentProfile string `yaml:"content-profile,omitempty" json:"content-profile,omitempty"`
-	// AGYBuiltinTools controls the captured built-in tool declarations:
-	// "omit" (default) sends only call_mcp_tool, "client" also declares the
-	// four tools the downstream client must answer.
-	AGYBuiltinTools string `yaml:"agy-builtin-tools,omitempty" json:"agy-builtin-tools,omitempty"`
 	// AGYMCPServerName is the generated MCP server name in <mcp_servers>.
 	AGYMCPServerName string `yaml:"agy-mcp-server-name,omitempty" json:"agy-mcp-server-name,omitempty"`
 	// AGYToolCatalog controls the compact tool reference in <System Prompt>:

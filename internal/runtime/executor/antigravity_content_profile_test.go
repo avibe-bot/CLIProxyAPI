@@ -186,7 +186,6 @@ func TestAntigravityContentProfileWrapsTools(t *testing.T) {
 		"## MCP tool reference",
 		"- tools.read(path: string) — Read a file.",
 		"# tools\nEager:\nread",
-		"send_message, manage_task, list_resources, read_resource are disabled",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("system prompt is missing %q: %s", want, text)

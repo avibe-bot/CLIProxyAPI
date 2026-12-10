@@ -9,8 +9,8 @@ import (
 	"github.com/MoeForge/moego/ojson"
 )
 
-//go:embed fixtures/antigravity_agy_builtin_tools_1_5_25.json
-var antigravityAGYBuiltinToolsJSON string
+//go:embed fixtures/antigravity_agy_mcp_tools_1_5_28.json
+var antigravityAGYMCPToolsJSON string
 
 // AntigravityAGYTool is one downstream tool recovered from the request.
 type AntigravityAGYTool struct {
@@ -21,33 +21,32 @@ type AntigravityAGYTool struct {
 
 // AntigravityAGYToolProfileOptions controls the tool rewrite.
 type AntigravityAGYToolProfileOptions struct {
-	IncludeBuiltins bool
-	ServerName      string
-	CatalogMode     string // compact, off, full
+	ServerName  string
+	CatalogMode string // compact, off, full
 }
 
 // AntigravityAGYToolProfile is the generated request-side tool state.
 type AntigravityAGYToolProfile struct {
-	Servers          []AntigravityAGYMCPServer
-	Catalog          string
-	Tools            []string
-	ToolRestriction  string
-	DisabledBuiltins bool
+	Servers         []AntigravityAGYMCPServer
+	Catalog         string
+	Tools           []string
+	ToolRestriction string
 }
 
-// ApplyAntigravityAGYToolProfileDoc replaces request.tools with the captured
-// built-in declarations and returns the MCP server list/catalog for the system
+// ApplyAntigravityAGYToolProfileDoc replaces request.tools with the four MCP
+// tools the official CLI keeps when built-ins are disabled, and returns the
+// MCP server list/catalog for the system
 // prompt. It does not map responses yet; that lands with the response mapper.
 func ApplyAntigravityAGYToolProfileDoc(doc *ojson.Doc, opts AntigravityAGYToolProfileOptions) (AntigravityAGYToolProfile, bool) {
 	profile := AntigravityAGYToolProfileFromDoc(doc, opts)
-	return profile, ApplyAntigravityAGYBuiltinToolsDoc(doc, opts.IncludeBuiltins)
+	return profile, ApplyAntigravityAGYMCPToolsDoc(doc)
 }
 
 // AntigravityAGYToolProfileFromDoc collects the downstream tools and builds
 // the catalog/server state without replacing request.tools. Replay runs between
 // this extraction and the built-in replacement.
 func AntigravityAGYToolProfileFromDoc(doc *ojson.Doc, opts AntigravityAGYToolProfileOptions) AntigravityAGYToolProfile {
-	profile := AntigravityAGYToolProfile{DisabledBuiltins: !opts.IncludeBuiltins}
+	profile := AntigravityAGYToolProfile{}
 	if doc == nil {
 		return profile
 	}
@@ -121,19 +120,16 @@ func AntigravityAGYToolProfileFromDoc(doc *ojson.Doc, opts AntigravityAGYToolPro
 	return profile
 }
 
-// ApplyAntigravityAGYBuiltinToolsDoc replaces request.tools with the captured
-// built-ins while preserving native non-function entries.
-func ApplyAntigravityAGYBuiltinToolsDoc(doc *ojson.Doc, includeAll bool) bool {
+// ApplyAntigravityAGYMCPToolsDoc replaces request.tools with the four MCP
+// server tools the official CLI keeps when the agent disables built-ins
+// (the 1.5.28 `tools: []` shape), preserving native non-function entries.
+func ApplyAntigravityAGYMCPToolsDoc(doc *ojson.Doc) bool {
 	if doc == nil {
 		return false
 	}
 	preservedTools := antigravityAGYPreservedTools(doc)
-	builtins, ok := antigravityAGYBuiltinTools(includeAll)
-	if !ok {
-		return false
-	}
 	container := ojson.NewDocString(`{"functionDeclarations":[]}`)
-	if errSet := container.SetRawBytes("functionDeclarations", []byte(builtins.Raw)); errSet != nil {
+	if errSet := container.SetRawBytes("functionDeclarations", []byte(antigravityAGYMCPToolsJSON)); errSet != nil {
 		return false
 	}
 	array := ojson.NewDocString(`{"tools":[]}`)
@@ -280,28 +276,6 @@ func AntigravityAGYExtractToolsDoc(doc *ojson.Doc) []AntigravityAGYTool {
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
-}
-
-func antigravityAGYBuiltinTools(includeAll bool) (ojson.Result, bool) {
-	decls := ojson.Parse(antigravityAGYBuiltinToolsJSON)
-	if !decls.IsArray() {
-		return ojson.Result{}, false
-	}
-	if includeAll {
-		return decls, true
-	}
-	filtered := ojson.NewDocString(`{"declarations":[]}`)
-	decls.ForEach(func(_, decl ojson.Result) bool {
-		if decl.Get("name").String() == "call_mcp_tool" {
-			_ = filtered.SetRawBytes("declarations.0", []byte(decl.Raw))
-		}
-		return true
-	})
-	out := filtered.Get("declarations")
-	if !out.IsArray() || len(out.Array()) == 0 {
-		return ojson.Result{}, false
-	}
-	return out, true
 }
 
 func renderAntigravityAGYToolCatalog(serverName string, tools []AntigravityAGYTool, mode string) string {
@@ -465,11 +439,8 @@ func antigravityAGYFirstSentence(description string) string {
 // profile. It is appended inside <System Prompt>.
 func AntigravityAGYToolPromptSuffix(profile AntigravityAGYToolProfile) string {
 	var b strings.Builder
-	if profile.DisabledBuiltins {
-		b.WriteString("\n\nsend_message, manage_task, list_resources, read_resource are disabled in this environment; do not call them.")
-	}
 	if profile.Catalog != "" {
-		b.WriteString("\n\n## MCP tool reference\nAll tools are called through call_mcp_tool(ServerName, ToolName, Arguments).\n")
+		b.WriteString("\n\n## MCP tool reference\n")
 		b.WriteString(profile.Catalog)
 	}
 	if profile.ToolRestriction != "" {

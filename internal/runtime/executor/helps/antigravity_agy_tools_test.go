@@ -22,7 +22,7 @@ func TestAntigravityAGYToolProfileOmitsDownstreamTools(t *testing.T) {
 	}
 	decls := doc.Get("request.tools.0.functionDeclarations")
 	if len(decls.Array()) != 1 || decls.Get("0.name").String() != "call_mcp_tool" {
-		t.Fatalf("omit mode should only declare call_mcp_tool: %s", doc.String())
+		t.Fatalf("tools should be replaced by call_mcp_tool: %s", doc.String())
 	}
 	if len(profile.Servers) != 1 || profile.Servers[0].Name != "tools" || len(profile.Servers[0].Tools) != 2 {
 		t.Fatalf("unexpected servers: %+v", profile.Servers)
@@ -34,18 +34,6 @@ func TestAntigravityAGYToolProfileOmitsDownstreamTools(t *testing.T) {
 		if !strings.Contains(profile.Catalog, want) {
 			t.Fatalf("catalog is missing %q:\n%s", want, profile.Catalog)
 		}
-	}
-}
-
-func TestAntigravityAGYToolProfileClientModeKeepsBuiltins(t *testing.T) {
-	doc := antigravityAGYToolDoc()
-	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{IncludeBuiltins: true, ServerName: "tools", CatalogMode: "compact"})
-	decls := doc.Get("request.tools.0.functionDeclarations")
-	if len(decls.Array()) != 5 {
-		t.Fatalf("client mode should declare five built-ins: %s", doc.String())
-	}
-	if profile.DisabledBuiltins {
-		t.Fatal("client mode should not mark built-ins disabled")
 	}
 }
 

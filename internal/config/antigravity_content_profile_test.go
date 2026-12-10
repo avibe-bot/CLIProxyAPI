@@ -17,7 +17,6 @@ func TestAntigravityAGYContentProfileValidation(t *testing.T) {
 		{name: "agy defaults", cfg: config.AntigravityConfig{ContentProfile: "", ClientProfile: ""}},
 		{name: "agy without cli", cfg: config.AntigravityConfig{ContentProfile: "agy", ClientProfile: "hub"}, wantErr: "requires client-profile: cli"},
 		{name: "bad content profile", cfg: config.AntigravityConfig{ContentProfile: "other", ClientProfile: "cli"}, wantErr: "expected off or agy"},
-		{name: "bad builtin tools", cfg: config.AntigravityConfig{ContentProfile: "agy", ClientProfile: "cli", AGYBuiltinTools: "all"}, wantErr: "expected omit or client"},
 		{name: "bad catalog", cfg: config.AntigravityConfig{ContentProfile: "agy", ClientProfile: "cli", AGYToolCatalog: "huge"}, wantErr: "expected compact, off or full"},
 		{name: "bad server name", cfg: config.AntigravityConfig{ContentProfile: "agy", ClientProfile: "cli", AGYMCPServerName: "bad name"}, wantErr: "agy-mcp-server-name"},
 	}
