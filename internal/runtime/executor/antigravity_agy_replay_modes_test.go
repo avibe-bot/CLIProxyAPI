@@ -217,8 +217,12 @@ func TestAGYScopedReplayAcrossTurnsAndModes(t *testing.T) {
 					}
 				}
 			}
-			// A is explicitly signed on the call; its parallel sibling has no signature.
+			// Most cases exercise an inline leading signature. One streaming case
+			// carries it after the complete parallel group instead.
 			first := strings.Replace(wrapped("native-A"), "{", fmt.Sprintf(`{"thoughtSignature":%q,`, sigA), 1) + "," + wrapped("native-sibling")
+			if tc.name == "stream-unary-stream" {
+				first = wrapped("native-A") + "," + wrapped("native-sibling") + "," + detachedMarker(sigA)
+			}
 			firstFrames := response(first)
 			if tc.stream[0] {
 				prefixFrame := func(text string) string {

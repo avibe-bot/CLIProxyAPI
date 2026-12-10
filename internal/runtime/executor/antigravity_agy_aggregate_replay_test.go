@@ -34,7 +34,9 @@ func TestAGYAggregateReplayRejectsAmbiguousOrChangedPair(t *testing.T) {
 	_ = original.Set(resultPath+".id", stable)
 	raw := ojson.NewDoc(buildAntigravityFunctionCallPartItem(1, 0, 0, ojson.Parse(`{"name":"call_mcp_tool","id":"native-fixture","args":{"ServerName":"tools","ToolName":"note","Arguments":{"priority":1}}}`), sig))
 	_ = raw.Set("type", antigravityAGYAggregateCall)
-	_ = raw.Set("contextHash", newAntigravityReplayRequestIndex(original.Bytes()).contextFingerprint(1))
+	index := newAntigravityReplayRequestIndex(original.Bytes())
+	_ = raw.Set("contextHash", index.contextFingerprint(1))
+	_ = raw.Set("agyLayoutAnchor", antigravityAGYReplayLayoutAnchors(index, 1)[0])
 	ctx := context.WithValue(internalcache.WithSignatureCacheScope(context.Background(), "fixture-owner"), antigravityAGYAggregateReplayKey{}, "tools")
 	internalcache.ClearAntigravityCredentialSignatures()
 	internalcache.RecordAntigravityCredentialSignatureContext(ctx, "fixture-owner", sig)
@@ -52,6 +54,10 @@ func TestAGYAggregateReplayRejectsAmbiguousOrChangedPair(t *testing.T) {
 		{name: "wrong result ID", edit: func(d *ojson.Doc) { _ = d.Set(resultPath+".id", "other-call") }},
 		{name: "wrong result name", edit: func(d *ojson.Doc) { _ = d.Set(resultPath+".name", "other-tool") }},
 		{name: "changed prefix", edit: func(d *ojson.Doc) { _ = d.Set("request.contents.0.parts.0.text", "changed") }},
+		{name: "changed visible layout within the same turn", edit: func(d *ojson.Doc) {
+			_ = d.SetRaw("request.contents.1.parts.1", d.Get("request.contents.1.parts.0").Raw)
+			_ = d.SetRaw("request.contents.1.parts.0", `{"text":"inserted before the matched call"}`)
+		}},
 		{name: "second result", edit: func(d *ojson.Doc) {
 			_ = d.SetRaw("request.contents.2.parts.1", d.Get("request.contents.2.parts.0").Raw)
 		}},
@@ -79,6 +85,39 @@ func TestAGYAggregateReplayRejectsAmbiguousOrChangedPair(t *testing.T) {
 			}
 			if doc.Get(callPath).Raw != want.Get(callPath).Raw || doc.Get(resultPath).Raw != want.Get(resultPath).Raw {
 				t.Fatal("opaque replay changed the call/result beyond authorized native-ID correlation")
+			}
+		})
+	}
+}
+
+func TestAGYScopedReplayDetachedMarkerStaysInCurrentCallGroup(t *testing.T) {
+	const marker = "fixture-detached-marker"
+	item := func(content, part int, signature string) []byte {
+		return []byte(fmt.Sprintf(`{"type":%q,"contentIndex":%d,"partIndex":%d,"thoughtSignature":%q}`, antigravityAGYAggregateCall, content, part, signature))
+	}
+	for _, tc := range []struct {
+		name       string
+		current    [][]byte
+		wantAttach bool
+	}{
+		{name: "leading unsigned", current: [][]byte{item(3, 0, ""), item(3, 1, "")}, wantAttach: true},
+		{name: "already signed leading call", current: [][]byte{item(3, 0, "existing-marker"), item(3, 1, "")}},
+		{name: "missing leading call", current: [][]byte{item(3, 1, "")}},
+		{name: "no current call"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			older := item(1, 1, "")
+			items := append([][]byte{older}, tc.current...)
+			a := &antigravityReasoningReplayAccumulator{items: items, contentIndex: 3, agyProjectedCalls: true}
+			a.agyCallGroup.add(0)
+			a.agyCallGroup.add(1)
+			if attached := a.attachDetachedSignatureToLastFunctionCall(marker, 2); attached != tc.wantAttach {
+				t.Fatalf("attached=%t, want %t", attached, tc.wantAttach)
+			}
+			for i, row := range a.items {
+				if found := ojson.GetBytes(row, "thoughtSignature").String() == marker; found != (i == 1 && tc.wantAttach) {
+					t.Fatalf("unexpected detached marker association at item %d", i)
+				}
 			}
 		})
 	}
