@@ -1,4 +1,4 @@
-name: CPA scoped replay round three draft (offline)
+name: CPA scoped replay source and integration validation (offline)
 
 on:
   push:
@@ -20,22 +20,50 @@ jobs:
         with:
           go-version: '1.26.10'
           cache: false
-      - name: Verify the isolated draft with local loopback only
+      - name: Check exact product and current-base integration with loopback only
         run: |
           set -euo pipefail
-          repair=$(git rev-parse HEAD^)
-          echo "repair=$repair tree=$(git rev-parse "$repair^{tree}")"
-          scratch=$(mktemp -d "$RUNNER_TEMP/cpa-parts.XXXXXX")
-          git worktree add --detach "$scratch/repair" "$repair"
+          snapshot=$(git rev-parse HEAD^)
+          reviewed=8aedde0651bccf3d66a2ae03a06723269e5f71d7
+          base=500921a17d1edb0901e4b15eee5682eaea05f49e
+          diag=.github/workflows/cpa-replay-review-round2.yml
+          scratch=$(mktemp -d "$RUNNER_TEMP/cpa-r3.XXXXXX")
           go_bin=$(command -v go)
           runner=$(id -un)
-          cd "$scratch/repair"
-          env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org "$go_bin" mod download
-          sudo unshare --net -- bash -euc '
-            ip link set dev lo up
-            test "$(ip -o link show | awk -F ": " "{print \$2}")" = lo
-            test -z "$(ip route show default)"
-            test -z "$(ip -6 route show default)"
-            runner=$1; shift
-            exec runuser -u "$runner" -- "$@"
-          ' _ "$runner" env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off GOSUMDB=off "$go_bin" test -buildvcs=false -v -p 1 -count=1 -timeout=3m -run '^(TestAntigravityAGYAggregateRawRecordSurvivesNormalization|TestTwoTurnOfflineAggregate|TestAGYAggregateReplayRejectsAmbiguousOrChangedPair|TestAGYScopedReplay.*|TestAntigravity.*ReasoningReplay.*|TestAntigravity.*SignatureOwnership.*|TestAntigravityExecuteClaudeNonStreamCleanEOFWithoutFinishReasonCommitsReasoningReplay|TestRewriteAntigravityAGYToolResponse.*)$' ./internal/cache ./internal/runtime/executor ./internal/runtime/executor/helps
+          export GIT_INDEX_FILE="$scratch/prospective.index"
+          git read-tree "$snapshot"
+          git update-index --force-remove -- "$diag"
+          product_tree=$(git write-tree)
+          unset GIT_INDEX_FILE
+          test "$product_tree" = 6292d79c449fbf20cac6880f2b98052ea1e42b50
+          test "$(git diff --name-status "$product_tree" "$snapshot")" = "$(printf 'A\t%s' "$diag")"
+          product=$(git -c user.name='CPA diagnostic' -c user.email='cpa-diagnostic@example.invalid' commit-tree "$product_tree" -p "$reviewed" -m 'Offline replay product tree probe')
+          integrated_tree=$(git merge-tree --write-tree "$base" "$product")
+          test "$integrated_tree" = 39a34707984e8bed7fecebce561c93ba8d1f1ca8
+          git diff --quiet "$base" "$integrated_tree" -- AGENTS.md internal/translator .github
+          integrated=$(git -c user.name='CPA diagnostic' -c user.email='cpa-diagnostic@example.invalid' commit-tree "$integrated_tree" -p "$base" -p "$product" -m 'Offline replay integrated tree probe')
+          printf 'snapshot=%s reviewed=%s base=%s\nproduct_tree=%s integrated_tree=%s\n' "$snapshot" "$reviewed" "$base" "$product_tree" "$integrated_tree"
+          offline() {
+            sudo unshare --net -- bash -euc '
+              ip link set dev lo up
+              test "$(ip -o link show | awk -F ": " "{print \$2}")" = lo
+              test -z "$(ip route show default)"
+              test -z "$(ip -6 route show default)"
+              runner=$1; shift
+              exec runuser -u "$runner" -- "$@"
+            ' _ "$runner" env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=off GOSUMDB=off "$go_bin" "$@"
+          }
+          for entry in "product:$product" "integrated:$integrated"; do
+            label=${entry%%:*}
+            source=${entry#*:}
+            printf 'Testing %s tree %s\n' "$label" "$(git rev-parse "$source^{tree}")"
+            git worktree add --detach "$scratch/$label" "$source"
+            cd "$scratch/$label"
+            env -i HOME="$scratch" PATH="$PATH" GOCACHE="$scratch/cache" GOMODCACHE="$scratch/modules" GOTOOLCHAIN=local GOMAXPROCS=2 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org "$go_bin" mod download
+            offline test -buildvcs=false -v -p 1 -count=1 -timeout=3m -run '^(TestAntigravityAGYAggregateRawRecordSurvivesNormalization|TestTwoTurnOfflineAggregate|TestAGYAggregateReplayRejectsAmbiguousOrChangedPair|TestAGYScopedReplay.*|TestAntigravity.*ReasoningReplay.*|TestAntigravity.*SignatureOwnership.*|TestAntigravityExecuteClaudeNonStreamCleanEOFWithoutFinishReasonCommitsReasoningReplay|TestRewriteAntigravityAGYToolResponse.*)$' ./internal/cache ./internal/runtime/executor ./internal/runtime/executor/helps
+            cd - >/dev/null
+          done
+          cd "$scratch/integrated"
+          offline build -buildvcs=false -p 1 -o "$scratch/proxy-test-output" ./cmd/server
+          test -x "$scratch/proxy-test-output"
+          echo 'Server build succeeded on exact current-base integration tree'
