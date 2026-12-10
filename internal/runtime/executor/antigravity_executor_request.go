@@ -776,9 +776,8 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 		}
 		if isAgent && antigravityContentProfileIsAGY(e.cfg) && strings.Contains(strings.ToLower(selection.ID), "gemini") {
 			agyToolOpts = helps.AntigravityAGYToolProfileOptions{
-				IncludeBuiltins: strings.EqualFold(strings.TrimSpace(e.cfg.Antigravity.AGYBuiltinTools), "client"),
-				ServerName:      e.cfg.Antigravity.AGYMCPServerName,
-				CatalogMode:     e.cfg.Antigravity.AGYToolCatalog,
+				ServerName:  e.cfg.Antigravity.AGYMCPServerName,
+				CatalogMode: e.cfg.Antigravity.AGYToolCatalog,
 			}
 			profile := helps.AntigravityAGYToolProfileFromDoc(doc, agyToolOpts)
 			agyToolProfile = &profile
@@ -815,7 +814,7 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 	if agyProfileActive && agyToolProfile != nil {
 		_ = helps.ApplyAntigravityAGYHistoryDoc(doc, agyToolOpts.ServerName, agyToolProfile.Tools)
 		_ = helps.ApplyAntigravityAGYContentsDoc(doc)
-		_ = helps.ApplyAntigravityAGYBuiltinToolsDoc(doc, agyToolOpts.IncludeBuiltins)
+		_ = helps.ApplyAntigravityAGYMCPToolsDoc(doc)
 		_ = helps.ApplyAntigravityAGYSystemPromptDocWithSuffix(doc, agyToolProfile.Servers, helps.AntigravityAGYToolPromptSuffix(*agyToolProfile))
 	}
 	if reqOpts.nativeSafetyCategories {

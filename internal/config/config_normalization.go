@@ -559,12 +559,6 @@ func (cfg AntigravityConfig) Validate() error {
 		return fmt.Errorf("invalid %scontent-profile %q: expected off or agy", prefix, cfg.ContentProfile)
 	}
 
-	switch strings.ToLower(strings.TrimSpace(cfg.AGYBuiltinTools)) {
-	case "", "omit", "client":
-	default:
-		return fmt.Errorf("invalid %sagy-builtin-tools %q: expected omit or client", prefix, cfg.AGYBuiltinTools)
-	}
-
 	switch strings.ToLower(strings.TrimSpace(cfg.AGYToolCatalog)) {
 	case "", "compact", "off", "full":
 	default:
