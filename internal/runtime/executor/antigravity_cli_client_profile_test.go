@@ -166,3 +166,16 @@ func TestAntigravityCLIProfileSessionIDOnlyFollowUpKeepsCascade(t *testing.T) {
 		t.Fatalf("session-ID-only follow-up trajectory = %q, want %q", got, trajectory)
 	}
 }
+
+func TestResolveLoadCodeAssistUserAgentFollowsCLIProfile(t *testing.T) {
+	cfg := &config.Config{Antigravity: config.AntigravityConfig{ClientProfile: "cli", UserAgentPlatform: "linux/amd64"}}
+	got := resolveLoadCodeAssistUserAgent(nil, cfg)
+	want := "antigravity/cli/1.5.25 (aidev_client; os_type=linux; arch=amd64; cl=1036773067; auth_method=consumer)"
+	if got != want {
+		t.Fatalf("loadCodeAssist UA with CLI profile = %q, want %q", got, want)
+	}
+	hub := &config.Config{Antigravity: config.AntigravityConfig{ClientProfile: "hub", UserAgentPlatform: "linux/amd64"}}
+	if got := resolveLoadCodeAssistUserAgent(nil, hub); !strings.HasPrefix(got, "antigravity/hub/") {
+		t.Fatalf("loadCodeAssist UA with Hub profile = %q, want the Hub family", got)
+	}
+}
