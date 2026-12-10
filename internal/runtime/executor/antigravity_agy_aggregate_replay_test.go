@@ -90,6 +90,50 @@ func TestAGYAggregateReplayRejectsAmbiguousOrChangedPair(t *testing.T) {
 	}
 }
 
+func TestAGYScopedReplayRejectsReorderedParallelCalls(t *testing.T) {
+	const sig = "fixture-parallel-leading-opaque-marker"
+	const owner = "fixture-parallel-leading-owner"
+	ctx := context.WithValue(internalcache.WithSignatureCacheScope(t.Context(), owner), antigravityAGYAggregateReplayKey{}, "tools")
+	internalcache.ClearAntigravityCredentialSignatures()
+	t.Cleanup(internalcache.ClearAntigravityCredentialSignatures)
+	internalcache.RecordAntigravityCredentialSignatureContext(ctx, owner, sig)
+	doc := ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[{"name":"note"}]}],"contents":[{"role":"user","parts":[{"text":"first"}]},{"role":"model","parts":[]},{"role":"user","parts":[]}]}}`)
+	nativeIDs := []string{"native-first", "native-sibling"}
+	const args = `{}`
+	var rawCalls [][]byte
+	var layout antigravityAGYReplayLayout
+	for i, id := range nativeIDs {
+		stable := util.GeminiClaudeToolUseID(id, "note", args)
+		call := ojson.Parse(fmt.Sprintf(`{"name":"call_mcp_tool","id":%q,"args":{"ServerName":"tools","ToolName":"note"}}`, id))
+		marker := ""
+		if i == 0 {
+			marker = sig
+		}
+		item := ojson.NewDoc(buildAntigravityFunctionCallPartItem(1, i, 0, call, marker))
+		if err := item.Set("type", antigravityAGYAggregateCall); err != nil {
+			t.Fatal(err)
+		}
+		_ = item.Set("contextHash", newAntigravityReplayRequestIndex(doc.Bytes()).contextFingerprint(1))
+		_ = item.Set("agyLayoutAnchor", layout.call(call))
+		rawCalls = append(rawCalls, item.Bytes())
+		_ = doc.SetRaw(fmt.Sprintf("request.contents.1.parts.%d", i), fmt.Sprintf(`{"functionCall":{"name":"note","id":%q,"args":{}}}`, stable))
+		_ = doc.SetRaw(fmt.Sprintf("request.contents.2.parts.%d", i), fmt.Sprintf(`{"functionResponse":{"name":"note","id":%q,"response":{"result":"fixture"}}}`, stable))
+	}
+	const first, second = "request.contents.1.parts.0", "request.contents.1.parts.1"
+	positive := ojson.NewDoc(doc.Bytes())
+	if retained := applyAntigravityAGYAggregateReplay(ctx, positive, rawCalls); len(retained) != 2 ||
+		positive.Get(first+".thoughtSignature").String() != sig || positive.Get(second+".thoughtSignature").Exists() {
+		t.Fatal("unaltered layout must recover both calls without signing the sibling")
+	}
+	a, b := doc.Get(first).Raw, doc.Get(second).Raw
+	_ = doc.SetRaw(first, b)
+	_ = doc.SetRaw(second, a)
+	before := doc.String()
+	if retained := applyAntigravityAGYAggregateReplay(ctx, doc, rawCalls); len(retained) != 0 || doc.String() != before {
+		t.Fatal("reordered calls must not restore either native ID or the signature")
+	}
+}
+
 func TestAGYScopedReplayDetachedMarkerStaysInCurrentCallGroup(t *testing.T) {
 	const marker = "fixture-detached-marker"
 	item := func(content, part int, signature string) []byte {

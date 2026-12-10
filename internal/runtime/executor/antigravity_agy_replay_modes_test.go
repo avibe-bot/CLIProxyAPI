@@ -119,7 +119,7 @@ func TestAGYScopedReplayAcrossTurnsAndModes(t *testing.T) {
 				in := cliproxyexecutor.Request{Model: tc.model, Payload: []byte(payload)}
 				var toolIDs []string
 				var visiblePrefix strings.Builder
-				textBlocks, textDeltas := 0, 0
+				textBlocks, textDeltas, thoughtDeltas := 0, 0, 0
 				collect := func(block ojson.Result) {
 					if block.Get("type").String() == "tool_use" {
 						if block.Get("name").String() != "note" || block.Get("id").String() == "" {
@@ -148,9 +148,15 @@ func TestAGYScopedReplayAcrossTurnsAndModes(t *testing.T) {
 								}
 								collect(block)
 							case "content_block_delta":
-								if message.Get("delta.type").String() == "text_delta" && len(toolIDs) == 0 {
+								if len(toolIDs) != 0 {
+									continue
+								}
+								switch message.Get("delta.type").String() {
+								case "text_delta":
 									textDeltas++
 									visiblePrefix.WriteString(message.Get("delta.text").String())
+								case "thinking_delta":
+									thoughtDeltas++
 								}
 							}
 						}
@@ -167,8 +173,8 @@ func TestAGYScopedReplayAcrossTurnsAndModes(t *testing.T) {
 				if calls != 1 || len(wire) == 0 {
 					t.Fatalf("%s missed actual executor egress", stage)
 				}
-				if stream && stage == "first" && (textBlocks != 1 || textDeltas != 2 || visiblePrefix.String() != "visible fixture prefix") {
-					t.Fatalf("want two text deltas in exactly one caller-visible block before the tool calls; got %d deltas, %d blocks, prefix %q", textDeltas, textBlocks, visiblePrefix.String())
+				if stream && stage == "first" && (textBlocks != 1 || textDeltas != 2 || visiblePrefix.String() != "visible fixture prefix" || thoughtDeltas != 2) {
+					t.Fatalf("want two thought deltas and two text deltas in exactly one visible text block before the tool calls; got %d thought deltas, %d text deltas, %d text blocks, prefix %q", thoughtDeltas, textDeltas, textBlocks, visiblePrefix.String())
 				}
 				return ojson.ParseBytes(wire), toolIDs, visiblePrefix.String()
 			}
@@ -225,19 +231,23 @@ func TestAGYScopedReplayAcrossTurnsAndModes(t *testing.T) {
 			}
 			firstFrames := response(first)
 			if tc.stream[0] {
-				prefixFrame := func(text string) string {
-					doc := ojson.NewDocString(response(fmt.Sprintf(`{"text":%q}`, text)))
+				prefixFrame := func(part string) string {
+					doc := ojson.NewDocString(response(part))
 					if err := doc.Delete("response.candidates.0.finishReason"); err != nil {
 						t.Fatal(err)
 					}
 					return doc.String()
 				}
-				firstFrames = strings.Join([]string{prefixFrame("visible "), prefixFrame("fixture prefix"), firstFrames}, "\n\ndata: ")
+				firstFrames = strings.Join([]string{
+					prefixFrame(`{"thought":true,"text":"fixture "}`), prefixFrame(`{"thought":true,"text":"thought"}`),
+					prefixFrame(`{"text":"visible "}`), prefixFrame(`{"text":"fixture prefix"}`), firstFrames,
+				}, "\n\ndata: ")
 			}
 			_, ids, prefix := turn("first", tc.stream[0], request.String(), firstFrames)
 			if len(ids) != 2 {
 				t.Fatalf("first turn issued %d calls, want two", len(ids))
 			}
+			// The caller echoes the coalesced visible text but not hidden thinking.
 			appendPair(ids, prefix, 1)
 			// B's signature arrives in a detached part after the call, not before.
 			second := wrapped("native-B") + "," + detachedMarker(sigB)

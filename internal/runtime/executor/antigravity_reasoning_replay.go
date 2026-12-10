@@ -3832,9 +3832,6 @@ func (a *antigravityReasoningReplayAccumulator) attachDetachedSignatureToLastFun
 	}
 	for itemIndex := len(a.items) - 1; itemIndex >= 0; itemIndex-- {
 		item := util.ParseGJSONBytesNoCopy(a.items[itemIndex])
-		if item.Get("contentIndex").Int() != int64(a.contentIndex) {
-			break
-		}
 		switch item.Get("type").String() {
 		case "function_call_part", antigravityAGYAggregateCall:
 		default:
