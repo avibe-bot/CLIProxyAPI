@@ -16,7 +16,7 @@ func TestResolveAntigravityModelUserAgentFollowsCLIProfile(t *testing.T) {
 		},
 	}
 	got := resolveAntigravityModelUserAgent(nil, cfg)
-	want := "antigravity/cli/1.5.25 (aidev_client; os_type=linux; arch=amd64; cl=1036773067; auth_method=consumer)"
+	want := "antigravity/cli/1.5.28 (aidev_client; os_type=linux; arch=amd64; cl=1040625269; auth_method=consumer)"
 	if got != want {
 		t.Fatalf("CLI profile model probe UA = %q, want %q", got, want)
 	}

@@ -1732,7 +1732,7 @@ func TestAntigravityAICodeCreditsRefreshViaQuotaStatus(t *testing.T) {
 		}
 	})
 
-	t.Run("v1internal mode makes zero v1alpha calls and sends FULL_ELIGIBILITY_CHECK to loadCodeAssist", func(t *testing.T) {
+	t.Run("v1internal mode makes zero v1alpha calls and sends a metadata-only loadCodeAssist", func(t *testing.T) {
 		resetAntigravityAICodeCaches()
 		t.Cleanup(resetAntigravityAICodeCaches)
 		t.Setenv("USE_AICODE", "")
@@ -1744,8 +1744,11 @@ func TestAntigravityAICodeCreditsRefreshViaQuotaStatus(t *testing.T) {
 			if req.URL.String() != "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist" {
 				t.Fatalf("v1internal mode must not call %s", req.URL.String())
 			}
-			if got := ojson.GetBytesNoCopy(body, "mode").String(); got != "FULL_ELIGIBILITY_CHECK" {
-				t.Fatalf("loadCodeAssist mode = %q, want FULL_ELIGIBILITY_CHECK", got)
+			if got := ojson.GetBytesNoCopy(body, "mode"); got.Exists() {
+				t.Fatalf("loadCodeAssist mode = %s, want omitted", got.Raw)
+			}
+			if got := ojson.GetBytesNoCopy(body, "metadata.ideType").String(); got != "ANTIGRAVITY" {
+				t.Fatalf("loadCodeAssist ideType = %q, want ANTIGRAVITY", got)
 			}
 			loadCalls.Add(1)
 			return &http.Response{

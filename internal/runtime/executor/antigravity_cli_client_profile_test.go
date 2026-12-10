@@ -34,7 +34,7 @@ func TestAntigravityCLIClientProfileMatchesCLIEnvelope(t *testing.T) {
 		t.Fatal(errBuild)
 	}
 
-	wantUA := "antigravity/cli/1.5.25 (aidev_client; os_type=" + runtime.GOOS + "; arch=" + runtime.GOARCH + "; cl=1036773067; auth_method=consumer)"
+	wantUA := "antigravity/cli/1.5.28 (aidev_client; os_type=" + runtime.GOOS + "; arch=" + runtime.GOARCH + "; cl=1040625269; auth_method=consumer)"
 	if got := req.Header.Get("User-Agent"); got != wantUA {
 		t.Fatalf("User-Agent = %q, want %q", got, wantUA)
 	}
@@ -170,7 +170,7 @@ func TestAntigravityCLIProfileSessionIDOnlyFollowUpKeepsCascade(t *testing.T) {
 func TestResolveLoadCodeAssistUserAgentFollowsCLIProfile(t *testing.T) {
 	cfg := &config.Config{Antigravity: config.AntigravityConfig{ClientProfile: "cli", UserAgentPlatform: "linux/amd64"}}
 	got := resolveLoadCodeAssistUserAgent(nil, cfg)
-	want := "antigravity/cli/1.5.25 (aidev_client; os_type=linux; arch=amd64; cl=1036773067; auth_method=consumer)"
+	want := "antigravity/cli/1.5.28 (aidev_client; os_type=linux; arch=amd64; cl=1040625269; auth_method=consumer)"
 	if got != want {
 		t.Fatalf("loadCodeAssist UA with CLI profile = %q, want %q", got, want)
 	}
