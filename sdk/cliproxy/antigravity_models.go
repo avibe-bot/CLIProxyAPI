@@ -890,6 +890,27 @@ func resolveAntigravityModelUserAgent(auth *coreauth.Auth, cfgs ...*config.Confi
 	return antigravityModelUserAgent()
 }
 
+// resolveAntigravityTokenUserAgent preserves the pre-CLI-profile token
+// acquisition identity; the model probe UA must not leak into OAuth refresh.
+func resolveAntigravityTokenUserAgent(auth *coreauth.Auth, cfg *config.Config) string {
+	if auth != nil {
+		if auth.Attributes != nil {
+			if ua := strings.TrimSpace(auth.Attributes["user_agent"]); ua != "" {
+				return misc.AntigravityRequestUserAgent(ua)
+			}
+		}
+		if auth.Metadata != nil {
+			if ua, ok := auth.Metadata["user_agent"].(string); ok && strings.TrimSpace(ua) != "" {
+				return misc.AntigravityRequestUserAgent(strings.TrimSpace(ua))
+			}
+		}
+	}
+	if cfg != nil && cfg.Antigravity.UserAgentPlatform != "" {
+		return misc.AntigravityUserAgentForPlatform(cfg.Antigravity.UserAgentPlatform)
+	}
+	return ""
+}
+
 func resolveAntigravityAICodeModeWithConfig(cfg *config.Config) string {
 	if envVal := strings.TrimSpace(os.Getenv("USE_AICODE")); envVal != "" {
 		if b, errParse := strconv.ParseBool(envVal); errParse == nil {
@@ -2332,10 +2353,7 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
 		return nil, nil, "", antigravityAICodeProbeScopeCooldown, antigravityAICodeLicenseNotAttempted
 	}
 
-	tokenUA := ""
-	if cfg != nil && cfg.Antigravity.UserAgentPlatform != "" {
-		tokenUA = userAgent
-	}
+	tokenUA := resolveAntigravityTokenUserAgent(auth, cfg)
 	aicodeToken, tokStatus, errTok := acquireAntigravityAICodeAccessToken(ctx, credKey, refreshToken, proxyURL, tokenUA)
 	if errTok != nil || tokStatus != sdkauth.AntigravityProbeStatusSuccess || aicodeToken == "" {
 		switch tokStatus {

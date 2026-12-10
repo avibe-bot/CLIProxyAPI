@@ -35,6 +35,17 @@ func TestResolveAntigravityModelUserAgentKeepsHubProfile(t *testing.T) {
 	}
 }
 
+func TestResolveAntigravityTokenUserAgentKeepsHubIdentity(t *testing.T) {
+	cfg := &internalconfig.Config{Antigravity: internalconfig.AntigravityConfig{ClientProfile: "cli", UserAgentPlatform: "linux/amd64"}}
+	if got := resolveAntigravityTokenUserAgent(nil, cfg); !strings.HasPrefix(got, "antigravity/hub/") {
+		t.Fatalf("token UA = %q, want the Hub family", got)
+	}
+	auth := &coreauth.Auth{Attributes: map[string]string{"user_agent": "custom-ag/9.9"}}
+	if got := resolveAntigravityTokenUserAgent(auth, cfg); !strings.HasPrefix(got, "custom-ag/9.9") {
+		t.Fatalf("token UA = %q, want the explicit credential UA", got)
+	}
+}
+
 func TestResolveAntigravityModelUserAgentExplicitCredentialWins(t *testing.T) {
 	auth := &coreauth.Auth{Attributes: map[string]string{"user_agent": "custom-ag/9.9"}}
 	cfg := &internalconfig.Config{
