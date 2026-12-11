@@ -1045,7 +1045,11 @@ func applyAntigravityReasoningReplayCacheDocWithOptions(ctx context.Context, mod
 	if opts.SourceFormat.String() == "claude" {
 		toolSchemas = antigravityReplayToolSchemasFromRequests(opts.OriginalRequest, req.Payload)
 	}
-	projected, changed := applyAntigravityAGYReplayPassesDoc(ctx, doc, items, toolSchemas, compactionLookup)
+	schemas := antigravityAGYReplaySchemas{}
+	if opts.SourceFormat.String() == "claude" {
+		schemas = antigravityAGYReplaySchemas{originalRequest: opts.OriginalRequest, translatedRequest: req.Payload}
+	}
+	projected, changed := applyAntigravityAGYReplayPassesDocWithSchemas(ctx, doc, items, toolSchemas, compactionLookup, schemas)
 	scope.agyRestored = projected
 	if reservedBefore > 0 {
 		log.Debugf("antigravity replay: ledger items=%d reserved before=%d after=%d applied=%t (session=%s)",
@@ -1072,6 +1076,13 @@ type antigravityAGYReplayLayout struct {
 	prefix  [sha256.Size]byte
 	text    hash.Hash
 	invalid bool
+	// projected says the calls this layout reads are already the caller's
+	// downstream calls. The observe side reads upstream wrappers and projects
+	// them once; the match side reads the caller's history, which is already
+	// projected, and must not project again: a downstream tool that is itself
+	// named call_mcp_tool would be unwrapped a second time, or declared invalid
+	// when its own arguments have no capitalized ToolName.
+	projected bool
 }
 
 func (l antigravityAGYReplayLayout) clone() antigravityAGYReplayLayout {
@@ -1114,7 +1125,7 @@ func (l *antigravityAGYReplayLayout) call(fc ojson.Result) string {
 		return ""
 	}
 	name, args := fc.Get("name").String(), fc.Get("args").Raw
-	if name == "call_mcp_tool" {
+	if name == "call_mcp_tool" && !l.projected {
 		var ok bool
 		name, args, ok = helps.AntigravityAGYReplayProjection(fc)
 		if !ok {
@@ -1160,7 +1171,8 @@ func antigravityAGYReplayLayoutAnchors(index *antigravityReplayRequestIndex, con
 	if contentIndex < 0 || contentIndex >= len(index.contents) {
 		return nil
 	}
-	var layout antigravityAGYReplayLayout
+	// This index is the caller's request, so its calls are already projected.
+	layout := antigravityAGYReplayLayout{projected: true}
 	anchors := make(map[int]string)
 	for i, part := range index.contents[contentIndex].parts {
 		if fc, ok := antigravityPartFunctionCall(part); ok {
@@ -1172,12 +1184,38 @@ func antigravityAGYReplayLayoutAnchors(index *antigravityReplayRequestIndex, con
 	return anchors
 }
 
+// antigravityAGYReplaySchemas carries the caller's original request and the
+// translated request the response translator cleaned tool arguments against.
+// The strict match applies the same cleaning, so a follow-up is compared to
+// what the caller actually saw.
+type antigravityAGYReplaySchemas struct {
+	originalRequest   []byte
+	translatedRequest []byte
+}
+
+// cleanProjects returns the downstream arguments as the response translator
+// showed them to the caller. For a non-Claude caller, or when the translator
+// leaves the arguments alone, this is the projection unchanged.
+func (s antigravityAGYReplaySchemas) cleanProjects(name, arguments string) string {
+	if len(s.originalRequest) == 0 || len(s.translatedRequest) == 0 {
+		return arguments
+	}
+	return util.CleanClaudeToolArgumentsWithTranslated(arguments, name, s.originalRequest, s.translatedRequest)
+}
+
 // applyAntigravityAGYReplayPassesDoc runs ordinary and aggregate replay to a
 // bounded fixpoint. Each pass can restore an ID the other pass's context hash
 // was recorded against (built-in then MCP, or MCP then a context-gated
 // built-in); the union of aggregate restorations is retained for the
 // accumulator, and a verified no-op does not force another pass.
 func applyAntigravityAGYReplayPassesDoc(ctx context.Context, doc *ojson.Doc, items [][]byte, toolSchemas map[string]any, compactionLookup bool) ([]antigravityAGYRestoredItem, bool) {
+	return applyAntigravityAGYReplayPassesDocWithSchemas(ctx, doc, items, toolSchemas, compactionLookup, antigravityAGYReplaySchemas{})
+}
+
+// applyAntigravityAGYReplayPassesDocWithSchemas is
+// applyAntigravityAGYReplayPassesDoc with the request pair the response
+// translator cleaned tool arguments against.
+func applyAntigravityAGYReplayPassesDocWithSchemas(ctx context.Context, doc *ojson.Doc, items [][]byte, toolSchemas map[string]any, compactionLookup bool, schemas antigravityAGYReplaySchemas) ([]antigravityAGYRestoredItem, bool) {
 	changed := false
 	projected := make([]antigravityAGYRestoredItem, 0)
 	seenRestored := make(map[antigravityReplayPartKey]struct{}, len(items))
@@ -1194,7 +1232,7 @@ func applyAntigravityAGYReplayPassesDoc(ctx context.Context, doc *ojson.Doc, ite
 				_ = doc.SetRawBytes("request.contents", []byte(updatedContents.Raw))
 			}
 		}
-		passProjected, aggregateChanged := applyAntigravityAGYAggregateReplay(ctx, doc, items)
+		passProjected, aggregateChanged := applyAntigravityAGYAggregateReplayWithSchemas(ctx, doc, items, schemas)
 		for _, item := range passProjected {
 			if _, exists := seenRestored[item.location]; exists {
 				continue
@@ -1212,6 +1250,14 @@ func applyAntigravityAGYReplayPassesDoc(ctx context.Context, doc *ojson.Doc, ite
 // applyAntigravityAGYAggregateReplay restores only positively owned, exact
 // pairs. Replay the prefix in history order so later entries see restored IDs.
 func applyAntigravityAGYAggregateReplay(ctx context.Context, doc *ojson.Doc, items [][]byte) ([]antigravityAGYRestoredItem, bool) {
+	return applyAntigravityAGYAggregateReplayWithSchemas(ctx, doc, items, antigravityAGYReplaySchemas{})
+}
+
+// applyAntigravityAGYAggregateReplayWithSchemas is
+// applyAntigravityAGYAggregateReplay whose argument comparison uses the
+// schema-normalized projection the caller saw. Only the comparison is
+// normalized; the restored pair keeps the original signed wrapper.
+func applyAntigravityAGYAggregateReplayWithSchemas(ctx context.Context, doc *ojson.Doc, items [][]byte, schemas antigravityAGYReplaySchemas) ([]antigravityAGYRestoredItem, bool) {
 	server, enabled := ctx.Value(antigravityAGYAggregateReplayKey{}).(string)
 	owner, scoped := internalcache.SignatureCacheScope(ctx)
 	if !enabled || !scoped || owner == "" {
@@ -1310,7 +1356,7 @@ func applyAntigravityAGYAggregateReplay(ctx context.Context, doc *ojson.Doc, ite
 			(loc.contentIndex == lastLocation.contentIndex && loc.partIndex <= lastLocation.partIndex) ||
 			(sig == "" && (loc.contentIndex != lastLocation.contentIndex || loc.partIndex != lastLocation.partIndex+1)) ||
 			!index.contextMatches(item, loc.contentIndex) || loc.functionCall.Get("name").String() != name ||
-			!bytes.Equal(antigravityCanonicalReplayJSON([]byte(loc.functionCall.Get("args").Raw)), antigravityCanonicalReplayJSON([]byte(args))) {
+			!bytes.Equal(antigravityCanonicalReplayJSON([]byte(loc.functionCall.Get("args").Raw)), antigravityCanonicalReplayJSON([]byte(schemas.cleanProjects(name, args)))) {
 			continue
 		}
 		if key == id && stable != id && len(index.functionResponsePartsByID[stable]) != 0 {
@@ -1326,7 +1372,17 @@ func applyAntigravityAGYAggregateReplay(ctx context.Context, doc *ojson.Doc, ite
 		}
 		callPath := fmt.Sprintf("request.contents.%d.parts.%d", loc.contentIndex, loc.partIndex)
 		resultPath := fmt.Sprintf("request.contents.%d.parts.%d", resultKey.contentIndex, resultKey.partIndex)
-		changed, ok := helps.RestoreAntigravityAGYReplayPairDoc(doc, callPath, resultPath, id, sig)
+		// The comparison above used the projection the caller saw. Restore the
+		// wrapper the signature was issued for, but only when the caller sent a
+		// different view of the arguments (for example the schema-normalized
+		// one). The same arguments in another key order or spacing are left as
+		// the caller wrote them, so an ordinary turn keeps its exact bytes and
+		// its request stays cache-stable.
+		restoreArgs := ""
+		if !bytes.Equal(antigravityCanonicalReplayJSON([]byte(loc.functionCall.Get("args").Raw)), antigravityCanonicalReplayJSON([]byte(args))) {
+			restoreArgs = args
+		}
+		changed, ok := helps.RestoreAntigravityAGYReplayPairDoc(doc, callPath, resultPath, id, sig, restoreArgs)
 		if !ok {
 			continue
 		}
@@ -1334,8 +1390,15 @@ func applyAntigravityAGYAggregateReplay(ctx context.Context, doc *ojson.Doc, ite
 		last, anchorSignature = antigravityReplayPartKey{entry.content, entry.part}, ownedSignature
 		lastLocation = antigravityReplayPartKey{loc.contentIndex, loc.partIndex}
 		retained = append(retained, antigravityAGYRestoredItem{raw: entry.raw, location: lastLocation})
-		if key != id {
+		if changed {
+			// The document now differs from what the index and the cached
+			// anchors were built from, whether the native ID or the signed
+			// arguments were written. Rebuild the index, and drop this
+			// content's anchors so a later call in the same turn is compared
+			// against anchors computed from the restored arguments rather than
+			// from the caller's cleaned view of them.
 			index = newAntigravityReplayRequestIndexFromFields(doc.Get, nil, false)
+			delete(anchors, entry.content)
 		}
 	}
 	return retained, mutated
@@ -3600,6 +3663,11 @@ type antigravityReplayPartRange struct {
 	valid       bool
 }
 
+// contains reports whether a part index lies inside the range.
+func (r antigravityReplayPartRange) contains(part int) bool {
+	return r.valid && part >= r.first && part <= r.last
+}
+
 func (r *antigravityReplayPartRange) add(part int) {
 	if !r.valid || r.last+1 != part {
 		r.first = part
@@ -3841,19 +3909,6 @@ func (a *antigravityReasoningReplayAccumulator) appendItem(item []byte) {
 	a.itemBytes += len(item)
 }
 
-func (a *antigravityReasoningReplayAccumulator) hasAGYAggregateItem() bool {
-	if a == nil {
-		return false
-	}
-	for _, raw := range a.items {
-		item := util.ParseGJSONBytesNoCopy(raw)
-		if item.Get("type").String() == antigravityAGYAggregateCall && item.Get("contentIndex").Int() == int64(a.contentIndex) {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *antigravityReasoningReplayAccumulator) attachDetachedSignatureToLastFunctionCall(signature string, carrierPartIndex int) bool {
 	if a == nil || signature == "" {
 		return false
@@ -3862,9 +3917,13 @@ func (a *antigravityReasoningReplayAccumulator) attachDetachedSignatureToLastFun
 		if a.attachAGYDetachedSignatureToLeadingCall(signature, carrierPartIndex) {
 			return true
 		}
-		// Native built-ins stay ordinary function_call_part records, but a
-		// projected MCP group that fails its strict boundary must not fall back.
-		if a.hasAGYAggregateItem() {
+		// A projected MCP group that fails its strict boundary must not fall
+		// back onto an older call. The fallback is suppressed only when the call
+		// the carrier directly follows belongs to the projected group. An earlier
+		// MCP group separated from this carrier by text or a native built-in does
+		// not suppress it, so a native built-in later in the same turn keeps its
+		// detached signature.
+		if a.agyCallGroup.valid && a.agyCallGroup.contains(carrierPartIndex-1) {
 			return false
 		}
 	}

@@ -70,6 +70,40 @@ func (e *AntigravityExecutor) CountTokens(ctx context.Context, auth *cliproxyaut
 	}
 	ensureAntigravityGeminiLeadingUserContentDoc(selection.ID, doc)
 
+	// Count what generation sends. The AGY content profile renders the system
+	// prompt, wraps user contents and replaces the tool declarations, so a
+	// count of the unrewritten request would be wrong by the size of that
+	// envelope. The tool profile is read first, while the caller's
+	// declarations are still on the document.
+	var (
+		agyOpts    helps.AntigravityAGYToolProfileOptions
+		agyProfile *helps.AntigravityAGYToolProfile
+	)
+	// Sanitize the caller's declarations before the AGY profile reads them, as
+	// generation does. With the full tool catalog the profile renders parameter
+	// schemas into the system prompt, so counting has to embed the same
+	// cleaned schema generation sends; the later cleanup cannot reach schema
+	// text already embedded there.
+	sanitizeAntigravityRequestSchemasForModelIfNeededDoc(selection.ID, doc)
+	// Resolve the request type the way generation does, before the content
+	// profile decides whether this is an agent request: generation defaults a
+	// missing or blank type by model and client profile and promotes the
+	// snake_case alias, so a native request with requestType "" is custom_agent
+	// and an image model without a type is image_gen. Deciding on the raw field
+	// would count a different envelope than the one generation sends.
+	//
+	// The resolution is evaluated on a copy. It also normalizes the request
+	// type on the document it is given, and the count request keeps its own
+	// top-level shape: the caller's requestType is passed through as before.
+	probe := ojson.NewDoc(doc.Bytes())
+	_, reqType := resolveAntigravityRequestTypeDoc(probe, selection.ID, antigravityCLIProfileActive(auth, e.cfg))
+	if isAntigravityAgentRequestType(reqType) {
+		agyOpts, agyProfile = e.antigravityAGYProfileFromDoc(doc, selection.ID)
+	}
+	if agyProfile != nil {
+		e.applyAntigravityAGYContentProfileDoc(ctx, doc, agyOpts, agyProfile)
+	}
+
 	if selection.MaxOutputTokens > 0 {
 		_ = doc.Set("request.model", formatAntigravityCountTokensModel(selection.ID))
 		_, isClaudeModel := antigravitySchemaSanitizationFlags(selection.ID)

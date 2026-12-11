@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/MoeForge/moego/ojson"
 )
@@ -157,5 +158,98 @@ func TestAntigravityAGYToolCatalogRendersNestedTypes(t *testing.T) {
 		if !strings.Contains(profile.Catalog, want) {
 			t.Fatalf("catalog is missing %q: %s", want, profile.Catalog)
 		}
+	}
+}
+
+// A forced tool choice may be spelled in camelCase, snake_case or a mix. Under
+// the AGY profile the declared function becomes call_mcp_tool, so the allowlist
+// must be remapped to it and exactly one camelCase control block must remain;
+// a stale snake_case name would point the upstream request at a function that
+// is no longer declared, and a dropped block would remove the restriction.
+func TestAntigravityAGYToolProfileMapsForcedToolChoiceAcrossSpellings(t *testing.T) {
+	for _, tc := range []struct{ name, config string }{
+		{name: "camel", config: `"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["read"]}}`},
+		{name: "snake", config: `"tool_config":{"function_calling_config":{"mode":"ANY","allowed_function_names":["read"]}}`},
+		{name: "camel_outer_snake_inner", config: `"toolConfig":{"function_calling_config":{"mode":"ANY","allowed_function_names":["read"]}}`},
+		{name: "snake_outer_camel_inner", config: `"tool_config":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["read"]}}`},
+		{name: "snake_names", config: `"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowed_function_names":["read"]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[
+				{"name":"read","description":"Read a file.","parameters":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}},
+				{"name":"write","description":"Write a file.","parameters":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}}
+			]}],` + tc.config + `}}`)
+			profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
+			if got := doc.Get("request.tools.0.functionDeclarations.0.name").String(); got != "call_mcp_tool" {
+				t.Fatalf("declaration = %q, want call_mcp_tool", got)
+			}
+			if got := doc.Get("request.toolConfig.functionCallingConfig.allowedFunctionNames").Raw; got != `["call_mcp_tool"]` {
+				t.Fatalf("allowlist = %s, want [call_mcp_tool]", got)
+			}
+			if got := doc.Get("request.toolConfig.functionCallingConfig.mode").String(); got != "ANY" {
+				t.Fatalf("mode = %q, want ANY kept", got)
+			}
+			for _, stale := range []string{
+				"request.tool_config",
+				"request.toolConfig.function_calling_config",
+			} {
+				if doc.Get(stale).Exists() {
+					t.Fatalf("stale snake_case control block left behind at %s: %s", stale, doc.String())
+				}
+			}
+			if !strings.Contains(profile.ToolRestriction, "ToolName=read") {
+				t.Fatalf("restriction is missing the allowed downstream tool: %q", profile.ToolRestriction)
+			}
+		})
+	}
+}
+
+// The streamed tool-argument flag must be removed whatever spelling the tool
+// controls use, and whether or not the request pins an allowlist. A flag left
+// in a snake_case container makes upstream stream partial arguments, which the
+// response mapper cannot project, so the caller would see call_mcp_tool.
+func TestAntigravityAGYToolProfileDisablesStreamingArgsAcrossSpellings(t *testing.T) {
+	for _, tc := range []struct{ name, config string }{
+		{name: "camel_with_allowlist", config: `"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["read"],"streamFunctionCallArguments":true}}`},
+		{name: "snake_no_allowlist", config: `"tool_config":{"function_calling_config":{"stream_function_call_arguments":true}}`},
+		{name: "snake_outer_only", config: `"tool_config":{"functionCallingConfig":{"streamFunctionCallArguments":true}}`},
+		{name: "snake_inner_only", config: `"toolConfig":{"function_calling_config":{"stream_function_call_arguments":true}}`},
+		{name: "camel_flag_snake_key", config: `"toolConfig":{"functionCallingConfig":{"stream_function_call_arguments":true}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[
+				{"name":"read","description":"Read a file.","parameters":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}}
+			]}],` + tc.config + `}}`)
+			_, _ = ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
+			for _, path := range []string{
+				"request.toolConfig.functionCallingConfig.streamFunctionCallArguments",
+				"request.toolConfig.functionCallingConfig.stream_function_call_arguments",
+				"request.toolConfig.function_calling_config",
+				"request.tool_config",
+			} {
+				if doc.Get(path).Exists() {
+					t.Fatalf("streaming flag or its snake_case container survived at %s: %s", path, doc.String())
+				}
+			}
+			if got := doc.Get("request.tools.0.functionDeclarations.0.name").String(); got != "call_mcp_tool" {
+				t.Fatalf("declaration = %q, want call_mcp_tool", got)
+			}
+		})
+	}
+}
+
+func TestAntigravityAGYToolCatalogTruncatesOnRuneBoundary(t *testing.T) {
+	// 300 multi-byte runes: a byte slice at 200 would split a character.
+	desc := strings.Repeat("汉", 300) + "."
+	doc := ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[{"name":"alpha","description":"` + desc + `","parameters":{"type":"OBJECT","properties":{"p":{"type":"STRING"}},"required":["p"]}}]}]}}`)
+	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
+	if !utf8.ValidString(profile.Catalog) {
+		t.Fatalf("catalog is not valid UTF-8 after truncation: %q", profile.Catalog)
+	}
+	if !strings.Contains(profile.Catalog, "…") {
+		t.Fatalf("oversized description should be truncated with an ellipsis: %s", profile.Catalog)
+	}
+	if strings.Contains(profile.Catalog, "\uFFFD") {
+		t.Fatalf("truncation produced a replacement character: %s", profile.Catalog)
 	}
 }

@@ -2816,3 +2816,16 @@ func TestAntigravityAgentEnvelopeStableIDsRequireOwnerScope(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityAgentEnvelopeStableKeepsSeedOnWire(t *testing.T) {
+	auth := &cliproxyauth.Auth{ID: "stable-wire-auth", RegistrationEpoch: 1, Metadata: map[string]any{"project_id": "p"}}
+	// A pre-existing value that is not the seed, as a follow-up may carry.
+	doc := ojson.NewDocString(`{"request":{"sessionId":"999999","contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)
+	ApplyAntigravityAgentEnvelopeWithStableIDs(doc, auth, "seed-session-id", "gemini-3-flash", "", false, false, true)
+	if got := doc.Get("request.sessionId").String(); got != "seed-session-id" {
+		t.Fatalf("stable profile must keep the deterministic seed on the wire, got %q", got)
+	}
+	if doc.Get("request.labels.cascade_id").String() == "" {
+		t.Fatal("cascade_id must still be derived under the stable profile")
+	}
+}

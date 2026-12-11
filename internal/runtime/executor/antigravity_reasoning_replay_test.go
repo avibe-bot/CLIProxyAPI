@@ -3670,3 +3670,15 @@ func TestPrepareAntigravityGeminiReasoningReplayMatchesAGYUnwrappedHistory(t *te
 		t.Fatalf("thoughtSignature = %q, want sig-agy; output=%s", got, out)
 	}
 }
+
+// antigravityAGYRecordedLayoutAnchor is the anchor the observe side records for
+// an upstream wrapper: the projected downstream call inside the same visible
+// text layout as the match side sees.
+func antigravityAGYRecordedLayoutAnchor(upstreamCalls ...ojson.Result) string {
+	var layout antigravityAGYReplayLayout
+	anchor := ""
+	for _, call := range upstreamCalls {
+		anchor = layout.call(call)
+	}
+	return anchor
+}

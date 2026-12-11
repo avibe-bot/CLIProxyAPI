@@ -536,3 +536,15 @@ func setAntigravityVersionProxyURLForTest(proxyURL string) func() {
 		antigravityVersionMu.Unlock()
 	}
 }
+
+func TestAntigravityVersionFromUserAgentParsesCLIFamily(t *testing.T) {
+	for _, userAgent := range []string{
+		"antigravity/cli/1.5.28 darwin/arm64",
+		"antigravity/cli/1.5.28 (aidev_client; os_type=darwin; arch=arm64; cl=1000335682)",
+		"antigravity/cli/1.5.28 (aidev_client; os_type=darwin; arch=arm64; cl=1000335682) google-api-nodejs-client/10.3.0",
+	} {
+		if got := AntigravityVersionFromUserAgent(userAgent); got != "1.5.28" {
+			t.Fatalf("AntigravityVersionFromUserAgent(%q) = %q, want %q", userAgent, got, "1.5.28")
+		}
+	}
+}

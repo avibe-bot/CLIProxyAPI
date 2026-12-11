@@ -66,6 +66,16 @@ func AntigravityAGYToolProfileFromDoc(doc *ojson.Doc, opts AntigravityAGYToolPro
 	}
 	sort.Strings(profile.Tools)
 
+	// A request may spell the tool controls in camelCase, snake_case or a
+	// mix. Canonicalize them first and unconditionally, so the allowlist
+	// remap and the streaming-argument disable below both read and write one
+	// block. Skipping this without an allowlist would leave the streaming
+	// flag in a snake_case container, and upstream would then stream partial
+	// arguments that the response mapper cannot project.
+	for _, container := range []string{"request", ""} {
+		antigravityAGYCanonicalizeToolConfig(doc, container)
+	}
+
 	// Forced tool choice: map the downstream names to call_mcp_tool and keep
 	// only the allowed downstream tools visible in the catalog/server list.
 	allowedDownstream := make([]string, 0)
@@ -148,25 +158,95 @@ func ApplyAntigravityAGYBuiltinToolsDoc(doc *ojson.Doc, includeAll bool) bool {
 	return doc.SetRawBytes("request.tools", []byte(array.Get("tools").Raw)) == nil
 }
 
+// antigravityAGYAllowedFunctionNames returns the forced-tool allowlist and the
+// camelCase path of the function-calling config that carries it. A request
+// may spell the tool containers in camelCase or snake_case, or mix the two,
+// so every alias pair is accepted and the block is moved to the canonical
+// camelCase path, which leaves one control block for the rest of the builder.
 func antigravityAGYAllowedFunctionNames(doc *ojson.Doc) ([]string, string) {
-	for _, base := range []string{"request.toolConfig", "toolConfig"} {
-		path := base + ".functionCallingConfig.allowedFunctionNames"
-		allowed := doc.Get(path)
-		if !allowed.IsArray() {
-			continue
-		}
-		names := make([]string, 0, len(allowed.Array()))
-		allowed.ForEach(func(_, name ojson.Result) bool {
-			if value := strings.TrimSpace(name.String()); value != "" {
-				names = append(names, value)
+	for _, container := range []string{"request", ""} {
+		for _, toolConfig := range []string{"toolConfig", "tool_config"} {
+			for _, callingConfig := range []string{"functionCallingConfig", "function_calling_config"} {
+				for _, namesKey := range []string{"allowedFunctionNames", "allowed_function_names"} {
+					base := antigravityAGYJoinPath(container, toolConfig, callingConfig)
+					allowed := doc.Get(base + "." + namesKey)
+					if !allowed.IsArray() {
+						continue
+					}
+					names := make([]string, 0, len(allowed.Array()))
+					allowed.ForEach(func(_, name ojson.Result) bool {
+						if value := strings.TrimSpace(name.String()); value != "" {
+							names = append(names, value)
+						}
+						return true
+					})
+					if len(names) == 0 {
+						continue
+					}
+					return names, antigravityAGYJoinPath(container, "toolConfig", "functionCallingConfig")
+				}
 			}
-			return true
-		})
-		if len(names) > 0 {
-			return names, base + ".functionCallingConfig"
 		}
 	}
 	return nil, ""
+}
+
+func antigravityAGYJoinPath(parts ...string) string {
+	joined := ""
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		if joined != "" {
+			joined += "."
+		}
+		joined += part
+	}
+	return joined
+}
+
+// antigravityAGYCanonicalizeToolConfig rewrites snake_case tool controls into
+// the camelCase block and removes the snake_case spelling, so exactly one
+// control block remains for the rest of the builder and for the upstream
+// request. Keys inside the function-calling config keep their own spelling
+// except the names key. When both spellings exist the camelCase block wins:
+// it is kept as is, and keys it does not carry are merged in from the
+// snake_case block.
+func antigravityAGYCanonicalizeToolConfig(doc *ojson.Doc, container string) {
+	prefix := container
+	if prefix != "" {
+		prefix += "."
+	}
+	camelCalling := prefix + "toolConfig.functionCallingConfig"
+	for _, snake := range []string{
+		prefix + "toolConfig.function_calling_config",
+		prefix + "tool_config.functionCallingConfig",
+		prefix + "tool_config.function_calling_config",
+	} {
+		block := doc.Get(snake)
+		if !block.IsObject() {
+			continue
+		}
+		camelExists := doc.Get(camelCalling).IsObject()
+		block.ForEach(func(key, value ojson.Result) bool {
+			name := key.String()
+			if name == "allowed_function_names" {
+				name = "allowedFunctionNames"
+			}
+			path := camelCalling + "." + name
+			if camelExists && doc.Get(path).Exists() {
+				return true
+			}
+			_ = doc.SetRawBytes(path, []byte(value.Raw))
+			return true
+		})
+		_ = doc.Delete(snake)
+	}
+	for _, snake := range []string{prefix + "tool_config"} {
+		if doc.Get(snake).Exists() && doc.Get(prefix+"toolConfig").Exists() {
+			_ = doc.Delete(snake)
+		}
+	}
 }
 
 func antigravityAGYSetAllowedFunctionNames(doc *ojson.Doc, configPath string, names []string) bool {
@@ -180,6 +260,9 @@ func antigravityAGYSetAllowedFunctionNames(doc *ojson.Doc, configPath string, na
 	return doc.SetRawBytes(configPath+".allowedFunctionNames", []byte(array.Get("names").Raw)) == nil
 }
 
+// antigravityAGYDisableStreamingArgs removes the streamed tool-argument flag.
+// It runs after antigravityAGYCanonicalizeToolConfig, so only the canonical
+// containers exist; the inner key is still accepted in both spellings.
 func antigravityAGYDisableStreamingArgs(doc *ojson.Doc) {
 	for _, path := range []string{
 		"request.toolConfig.functionCallingConfig.streamFunctionCallArguments",
@@ -313,8 +396,8 @@ func renderAntigravityAGYToolCatalog(serverName string, tools []AntigravityAGYTo
 	for _, tool := range tools {
 		line := "- " + serverName + "." + tool.Name + "(" + antigravityAGYToolSignature(tool.Parameters) + ")"
 		if desc := antigravityAGYFirstSentence(tool.Description); desc != "" {
-			if !strings.EqualFold(strings.TrimSpace(mode), "full") && len(desc) > 200 {
-				desc = desc[:200] + "…"
+			if !strings.EqualFold(strings.TrimSpace(mode), "full") {
+				desc = antigravityAGYTruncateRunes(desc, 200)
 			}
 			line += " — " + desc
 		}
@@ -445,6 +528,20 @@ func antigravityAGYTypeName(raw string) string {
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}
+}
+
+// antigravityAGYTruncateRunes shortens s to at most max runes, appending an
+// ellipsis when it had to cut. Slicing by bytes would split a multi-byte
+// character and produce invalid UTF-8 in the catalogue line.
+func antigravityAGYTruncateRunes(s string, max int) string {
+	if max <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
 }
 
 func antigravityAGYFirstSentence(description string) string {
