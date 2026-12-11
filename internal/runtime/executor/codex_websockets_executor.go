@@ -89,9 +89,21 @@ func (e *CodexAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 	return e.httpExec.Execute(ctx, auth, req, opts)
 }
 
+// ExecuteNativeResponsesStream is an explicit capability: dispatch must not invoke a
+// replacement executor's ordinary streaming method for a strict-native create.
+func (e *CodexAutoExecutor) ExecuteNativeResponsesStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
+	if cliproxyexecutor.NativeTurnFrom(ctx) == nil || e == nil || e.wsExec == nil || !cliproxyexecutor.DownstreamWebsocket(ctx) || !codexWebsocketsEnabled(auth) {
+		return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+	}
+	return e.wsExec.ExecuteStream(ctx, auth, req, opts)
+}
+
 func (e *CodexAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
 	if e == nil || e.httpExec == nil || e.wsExec == nil {
 		return nil, fmt.Errorf("codex auto executor: executor is nil")
+	}
+	if turn := cliproxyexecutor.NativeTurnFrom(ctx); turn != nil && (!cliproxyexecutor.DownstreamWebsocket(ctx) || !codexWebsocketsEnabled(auth) || auth.Index != turn.ExpectedIndex) {
+		return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
 	}
 	if cliproxyexecutor.DownstreamWebsocket(ctx) && codexWebsocketsEnabled(auth) {
 		return e.wsExec.ExecuteStream(ctx, auth, req, opts)

@@ -1017,6 +1017,17 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 		ctx = context.Background()
 	}
 	executor = executorForAuth(executor, auth)
+	startStreamAttempt := executor.ExecuteStream
+	if strict := cliproxyexecutor.NativeTurnFrom(ctx); strict != nil {
+		native, ok := executor.(interface {
+			ExecuteNativeResponsesStream(context.Context, *Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error)
+		})
+		if !ok || auth == nil || provider != "codex" || auth.Index != strict.ExpectedIndex || m.HomeEnabled() || len(execModels) != 1 || !strict.BeginDispatch() {
+			return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
+		allowRetry = false
+		startStreamAttempt = native.ExecuteNativeResponsesStream
+	}
 	baseCtx := contextWithRequestedModelAlias(ctx, opts, routeModel)
 	var lastErr error
 	var upstreamErr error
@@ -1149,7 +1160,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 		var streamResult *cliproxyexecutor.StreamResult
 		errStream := errIntercept
 		if errStream == nil {
-			streamResult, errStream = executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
+			streamResult, errStream = startStreamAttempt(attemptCtx, auth, execReq, execOpts)
 		}
 		syncActiveAuth()
 		errStream = markUpstreamExecutionAttemptFromContext(attemptCtx, errStream)

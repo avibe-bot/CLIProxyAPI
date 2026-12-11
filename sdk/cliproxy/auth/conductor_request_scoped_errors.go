@@ -364,6 +364,16 @@ func markRoundEndedBySchedulerReject(err error) error {
 	return &roundEndedBySchedulerRejectError{cause: err}
 }
 
+// NativeRouteUnchanged captures an immutable configuration snapshot and executor
+// revision without exposing either configuration or credentials to the caller.
+func (m *Manager) NativeRouteUnchanged(provider string) func() bool {
+	cfg := m.runtimeConfigSnapshot()
+	revision := m.ExecutorRevision(provider)
+	return func() bool {
+		return cfg != nil && !cfg.Home.Enabled && cfg == m.runtimeConfigSnapshot() && revision == m.ExecutorRevision(provider)
+	}
+}
+
 func (m *Manager) runtimeConfigSnapshot() *internalconfig.Config {
 	if m == nil {
 		return nil

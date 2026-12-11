@@ -1,0 +1,137 @@
+package executor
+
+import (
+	"bytes"
+	"testing"
+)
+
+func TestNativeProviderCreateChangesOnlyTopLevelID(t *testing.T) {
+	const id = "a57e09c2-72c3-40ee-9270-b2dd9274e722"
+	newTurn := func() *NativeTurn { n := NewNativeTurn("index", "", id, nil); n.ProviderScoped = true; return n }
+	const first = `{"type":"response.create",`
+	const rest = `"input":[{"event_id":"item-id","content":"preserve spacing:  a  b"}], "instructions":"help","tools":[{"type":"function","name":"f"}],"store":false,"unknown":{"n":1.00}}`
+	wire := first + `"event_id":"` + id + `",` + rest
+	n := newTurn()
+	got, ok := n.ProviderCreate([]byte(wire))
+	if !ok || !bytes.Equal(got, []byte(first+rest)) {
+		t.Fatal("projection changed bytes outside the local event_id member")
+	}
+	if _, ok := n.ProviderCreate([]byte(wire)); ok {
+		t.Fatal("repeated projection accepted")
+	}
+	for _, bad := range []string{first + rest, first + `"event_id":12,` + rest, first + `"event_id":"other",` + rest} {
+		if _, ok := newTurn().ProviderCreate([]byte(bad)); ok {
+			t.Fatal("invalid local correlation accepted")
+		}
+	}
+}
+
+func TestNativeOrderedCustomToolAndQueued(t *testing.T) {
+	socket := new(int)
+	n := NewNativeTurn("idx", "", "local", nil)
+	n.ProviderScoped = true
+	p, ok := n.ProviderCreate([]byte(`{"event_id":"local","type":"response.create"}`))
+	if !ok || !n.Claim(socket, "auth", "idx", "model", "account", 1, 1, p) {
+		t.Fatal("claim")
+	}
+	queued := []byte(`{"type":"response.queued","response":{"id":"r"}}`)
+	if n.Observe(socket, queued) {
+		t.Fatal("queued event opened a turn")
+	}
+	if !n.Observe(socket, []byte(`{"type":"response.created","response":{"id":"r"}}`)) {
+		t.Fatal("created")
+	}
+	if !n.Observe(socket, queued) || n.Observe(socket, []byte(`{"type":"response.queued","response":{"id":"other"}}`)) {
+		t.Fatal("queued response identity")
+	}
+	for _, frame := range []string{`{"type":"response.output_item.added","output_index":0,"item":{"type":"custom_tool_call","id":"ct1"}}`, `{"type":"response.custom_tool_call_input.delta","output_index":0,"item_id":"ct1","delta":"a"}`, `{"type":"response.custom_tool_call_input.done","output_index":0,"item_id":"ct1","input":"a"}`} {
+		if !n.Observe(socket, []byte(frame)) {
+			t.Fatal("ordered custom tool frame rejected")
+		}
+	}
+	if n.Observe(socket, []byte(`{"type":"response.custom_tool_call_input.delta","output_index":0,"item_id":"ct2","delta":"x"}`)) {
+		t.Fatal("conflicting custom tool item accepted")
+	}
+	if !n.Observe(socket, []byte(`{"type":"response.completed","response":{"id":"r","status":"completed"}}`)) || n.Observe(socket, queued) {
+		t.Fatal("terminal boundary")
+	}
+}
+
+func TestNativeTurnRefusalClosesWriteGate(t *testing.T) {
+	turn := NewNativeTurn("index", "", "event", nil)
+	sent, _, _, _ := turn.Result()
+	if sent {
+		t.Fatal("unsubmitted turn reported as sent")
+	}
+	if turn.BeginDispatch() || turn.Claim(new(int), "a", "index", "model", "account", 1, 1, []byte(`{"event_id":"event"}`)) {
+		t.Fatal("a reported refusal left the write gate open")
+	}
+}
+
+func TestNativeTurnRequiresSameSocketIdentityAndOneWrite(t *testing.T) {
+	a, b := new(int), new(int)
+	first := NewNativeTurn("index", "", "first", nil)
+	claim := func(t *NativeTurn, conn *int, ver uint64, wire string) bool {
+		return t.Claim(conn, "a", "index", "model", "account", 1, ver, []byte(wire))
+	}
+	if !claim(first, a, 1, `{"event_id":"first"}`) {
+		t.Fatal("seed refused")
+	}
+	first.Observe(a, []byte(`{"type":"response.completed","response":{"id":"r1","status":"completed"}}`))
+	delta := NewNativeTurn("index", "r1", "next", first)
+	const wire = `{"event_id":"next","previous_response_id":"r1"}`
+	if claim(delta, b, 1, wire) || claim(delta, a, 2, wire) || !claim(delta, a, 1, wire) || claim(delta, a, 1, wire) {
+		t.Fatal("replacement socket, grant generation, or repeat write accepted; or a bound delta refused")
+	}
+}
+func TestNativeTurnUpstreamErrorCorrelation(t *testing.T) {
+	const created = `{"type":"response.created","response":{"id":"r1"}}`
+	const failure = `{"type":"response.failed","response":{"id":"r1","error":{"code":"unrecognized","message":"private text"}}}`
+	for _, tc := range []struct {
+		name   string
+		frames []string
+		want   bool
+	}{
+		{"created then failed", []string{created, failure}, true},
+		{"no created", []string{failure}, false},
+		{"other response", []string{created, `{"type":"response.failed","response":{"id":"r2"}}`}, false},
+		{"late created", []string{`{"type":"response.output_text.delta"}`, created, failure}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := new(int)
+			turn := NewNativeTurn("index", "", "event", nil)
+			if !turn.Claim(conn, "a", "index", "model", "account", 1, 1, []byte(`{"event_id":"event"}`)) {
+				t.Fatal("claim refused")
+			}
+			for _, frame := range tc.frames {
+				turn.Observe(conn, []byte(frame))
+			}
+			turn.Result()
+			err := turn.UpstreamError()
+			if (err != nil) != tc.want || (err != nil && (err.Status != 0 || err.Code != "upstream_error" || err.Message != "Upstream request failed.")) {
+				t.Fatal("wrong upstream witness")
+			}
+		})
+	}
+}
+
+func TestNativeParentRejectionIsNotAPreWriteRefusal(t *testing.T) {
+	const refusal = `{"type":"error","event_id":"next","error":{"type":"invalid_request_error","code":"previous_response_not_found","param":"previous_response_id"}}`
+	for _, tc := range []struct {
+		name, first, reply string
+		want               bool
+	}{{"semantic", "", refusal, true}, {"after output", `{"type":"response.output_text.delta"}`, refusal, false}, {"after creation", `{"type":"response.created"}`, refusal, false}, {"text not code", "", `{"type":"error","event_id":"next","error":{"message":"previous_response_not_found"}}`, false}, {"wrong request", "", `{"type":"error","event_id":"other","error":{"type":"invalid_request_error","code":"previous_response_not_found","param":"previous_response_id"}}`, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := new(int)
+			turn := &NativeTurn{Parent: "r1", EventID: "next", socket: conn, attempted: true}
+			if tc.first != "" {
+				turn.Observe(conn, []byte(tc.first))
+			}
+			turn.Observe(conn, []byte(tc.reply))
+			sent, rejected, _, _ := turn.Result()
+			if !sent || rejected != tc.want {
+				t.Fatalf("sent=%v rejected=%v", sent, rejected)
+			}
+		})
+	}
+}

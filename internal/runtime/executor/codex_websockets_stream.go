@@ -38,7 +38,14 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if errExpand != nil {
 		return nil, compactionExpandError(errExpand)
 	}
+	strict := cliproxyexecutor.NativeTurnFrom(ctx)
+	if strict != nil && (auth == nil || auth.Index != strict.ExpectedIndex || !cliproxyexecutor.DownstreamWebsocket(ctx) || executionSessionIDFromOptions(opts) == "") {
+		return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+	}
 	if e.shouldCompactCompatResponsesTrigger(isCompat, req, opts) {
+		if strict != nil {
+			return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
 		executionSessionID := executionSessionIDFromOptions(opts)
 		var sess *codexWebsocketSession
 		if executionSessionID != "" {
@@ -118,6 +125,14 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	}
 
 	wsReqBody := frameCodexWebsocketRequestBody(clientBody)
+	if strict != nil && strict.ProviderScoped {
+		var projected bool
+		wsReqBody, projected = strict.ProviderCreate(wsReqBody)
+		if !projected {
+			unlockStreamSession()
+			return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
+	}
 	wsReqLog := helps.UpstreamRequestLog{
 		URL:       wsURL,
 		Method:    "WEBSOCKET",
@@ -217,9 +232,38 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			return nil, codexWebsocketTurnEventID(errLoss, originalPayload)
 		}
 	}
-	prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
-	cliproxyexecutor.MarkUpstreamAttempt(ctx)
-	if errSend := writeCodexWebsocketMessage(sess, conn, wsReqBody); errSend != nil {
+	var errSend error
+	if strict != nil {
+		account, _ := auth.Metadata["account_id"].(string)
+		errSend = sess.writeMessageIf(conn, websocket.TextMessage, wsReqBody, func() bool {
+			claim := func() bool {
+				return ctx.Err() == nil && strict.Claim(conn, auth.ID, auth.Index, prepared.upstreamModel, account, auth.RegistrationEpoch, auth.CredentialVersion, wsReqBody)
+			}
+			var admitted bool
+			if strict.ProviderScoped {
+				admitted = sess.claimNative(conn, readCh, strict, claim)
+			} else {
+				admitted = claim()
+			}
+			if !admitted {
+				return false
+			}
+			prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
+			cliproxyexecutor.MarkUpstreamAttempt(ctx)
+			return true
+		})
+	} else {
+		prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
+		cliproxyexecutor.MarkUpstreamAttempt(ctx)
+		errSend = writeCodexWebsocketMessage(sess, conn, wsReqBody)
+	}
+	if errSend != nil {
+		if strict != nil {
+			e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "send_error", errSend)
+			sess.clearActive(conn, readCh)
+			unlockStreamSession()
+			return nil, &cliproxyexecutor.UpstreamWebsocketTurnError{}
+		}
 		errSend = mapCodexWebsocketWriteError(sess, conn, errSend)
 		helps.RecordAPIWebsocketError(ctx, e.cfg, "send", errSend)
 		if sess != nil && !isEphemeralSession && cliproxyexecutor.DownstreamWebsocket(ctx) {
@@ -323,7 +367,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		sess.setMultiAgentV2Optimized(conn, optimizeMultiAgentV2 && !multiAgentV2Conflict)
 	}
 
-	if input := cliproxyexecutor.WebsocketInputFromContext(ctx); input != nil && e.cfg != nil && (e.cfg.Codex.ResponseSteering || e.cfg.CodexResponseSteering) {
+	if input := cliproxyexecutor.WebsocketInputFromContext(ctx); (strict == nil || !strict.ProviderScoped) && input != nil && e.cfg != nil && (e.cfg.Codex.ResponseSteering || e.cfg.CodexResponseSteering) {
 		return e.streamCodexDuplex(ctx, auth, req, opts, sess, conn, readCh, input, prepared, reporter, upstreamHeaders, unlockStreamSession), nil
 	}
 
@@ -437,6 +481,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					break
 				}
 				continue
+			}
+			if strict != nil && !strict.ProviderScoped {
+				strict.Observe(conn, payload)
 			}
 			observeCodexTokenEvent(reporter, payload)
 			helps.AppendCodexAPIWebsocketResponse(ctx, e.cfg, payload)
@@ -769,6 +816,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			if len(payload) == 0 {
 				continue
 			}
+			if strict != nil && !strict.ProviderScoped {
+				strict.Observe(conn, payload)
+			}
 			observeCodexTokenEvent(reporter, payload)
 			helps.AppendCodexAPIWebsocketResponse(ctx, e.cfg, payload)
 			helps.EmitWebSocketResponseEvent(ctx, opts, auth, e.Identifier(), req.Model, payload)
@@ -1065,6 +1115,14 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 	wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, preserveNativeOutput, opts.Headers)
 	applyCodexRoutingHint(ctx, wsHeaders, auth, upstreamModel, body, opts.Headers)
 	applyModelHeaderOverrides(wsHeaders, upstreamModel)
+	if turn := cliproxyexecutor.NativeTurnFrom(ctx); turn != nil {
+		// Validate the effective handshake after configurable headers; a configured index
+		// is not proof of the bearer or account actually used by the native connection.
+		account, _ := auth.Metadata["account_id"].(string)
+		if useSIWC || apiKey == "" || !nativeIdentityHeaderMatches(wsHeaders, "Authorization", "Bearer "+apiKey) || !nativeIdentityHeaderMatches(wsHeaders, "ChatGPT-Account-ID", account) || doc.Get("model").String() != turn.ExpectedModel || upstreamModel != turn.ExpectedModel {
+			return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
+	}
 	if errValidate := helps.ValidateCodexHostedImageGenerationDoc(doc, wsHeaders, e.cfg, !useSIWC && !codexAuthUsesAPIKey(auth)); errValidate != nil {
 		return nil, errValidate
 	}

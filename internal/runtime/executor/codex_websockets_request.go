@@ -212,6 +212,24 @@ func applyCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *
 	return headers
 }
 
+// Preserve header spelling on the wire but reject duplicate case variants when
+// comparing the prepared identity with the grant.
+func nativeIdentityHeaderMatches(headers http.Header, name, expected string) bool {
+	count := 0
+	for key, values := range headers {
+		if !strings.EqualFold(key, name) {
+			continue
+		}
+		for _, value := range values {
+			count++
+			if value != expected {
+				return false
+			}
+		}
+	}
+	return (expected == "" && count == 0) || (expected != "" && count == 1)
+}
+
 func ensureCodexWebsocketSessionHeader(target http.Header, source http.Header, fallbackValue string) {
 	if target == nil {
 		return
