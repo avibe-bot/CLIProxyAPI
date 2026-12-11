@@ -36,3 +36,12 @@ func TestAntigravityAGYContentProfileValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeAntigravityNormalizesClientProfile(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Antigravity.ClientProfile = "  CLI  "
+	cfg.SanitizeAntigravity()
+	if cfg.Antigravity.ClientProfile != "cli" {
+		t.Fatalf("ClientProfile = %q, want cli", cfg.Antigravity.ClientProfile)
+	}
+}
