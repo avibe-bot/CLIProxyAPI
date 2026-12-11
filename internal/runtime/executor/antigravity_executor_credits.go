@@ -2555,6 +2555,11 @@ func (e *AntigravityExecutor) updateAntigravityCreditsBalanceForTaskWithShadow(c
 	userAgent := resolveLoadCodeAssistUserAgent(auth, e.cfg)
 	// Official CLI 1.5.28 sends only the IDE metadata here; no mode field.
 	// Hub and explicit Hub identities keep the eligibility mode they always sent.
+	// This body is kept as the exact bytes the official CLI 1.5.28 sends,
+	// including the space after each colon, because byte-level fidelity is the
+	// point of the CLI profile: an ojson.Doc round-trip emits compact JSON and
+	// would change the captured bytes. The Hub branch below builds its richer
+	// body through ojson.Doc as usual.
 	loadReqBody := []byte(`{"metadata": {"ideType": "ANTIGRAVITY"}}`)
 	if !antigravityCLIProfileActive(auth, e.cfg) {
 		loadReqDoc := ojson.NewDocString("{}")

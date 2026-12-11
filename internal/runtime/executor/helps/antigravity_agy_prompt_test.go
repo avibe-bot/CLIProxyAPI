@@ -103,3 +103,14 @@ func TestApplyAntigravityAGYSystemPromptAcceptsInstructionAliases(t *testing.T) 
 		})
 	}
 }
+
+func TestRenderAntigravityAGYSystemPromptDoesNotExpandPlaceholderInCallerText(t *testing.T) {
+	body := "caller text mentioning {{MCP_SERVERS}} and {{SYSTEM_PROMPT}} literally"
+	got := RenderAntigravityAGYSystemPrompt(body, []AntigravityAGYMCPServer{{Name: "docs", Tools: []string{"read"}, Lazy: true}})
+	if !strings.Contains(got, body) {
+		t.Fatalf("caller placeholders must stay literal, got:\n%s", got)
+	}
+	if strings.Contains(got, "docs.read(") {
+		t.Fatalf("the generated server list must not be injected into caller text, got:\n%s", got)
+	}
+}

@@ -74,8 +74,13 @@ func RenderAntigravityAGYSystemPrompt(systemPrompt string, servers []Antigravity
 		}
 	}
 
-	rendered := strings.ReplaceAll(antigravityAGYPromptTemplate, antigravityAGYSystemPromptPlaceholder, systemPrompt)
-	return strings.ReplaceAll(rendered, antigravityAGYMCPServersPlaceholder, strings.TrimSuffix(serverList.String(), "\n"))
+	// Replace both placeholders in one pass. A sequential ReplaceAll would
+	// expand a literal {{MCP_SERVERS}} that the caller's own system prompt
+	// contains, injecting the generated server list into caller text.
+	return strings.NewReplacer(
+		antigravityAGYSystemPromptPlaceholder, systemPrompt,
+		antigravityAGYMCPServersPlaceholder, strings.TrimSuffix(serverList.String(), "\n"),
+	).Replace(antigravityAGYPromptTemplate)
 }
 
 // AntigravityAGYPromptTemplateDigest returns the SHA-256 of the embedded

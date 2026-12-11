@@ -89,16 +89,6 @@ func (e *AntigravityExecutor) antigravityAGYProfileFromDoc(doc *ojson.Doc, model
 	return opts, &profile
 }
 
-// antigravityAgentDoc reports whether the document is an agent request, from
-// the same requestType values the builder decides on.
-func antigravityAgentDoc(doc *ojson.Doc) bool {
-	requestType := doc.Get("requestType")
-	if !requestType.Exists() {
-		return true
-	}
-	return isAntigravityAgentRequestType(requestType.String())
-}
-
 // applyAntigravityAGYContentProfileDoc rewrites history, contents, tool
 // declarations and the system prompt into the AGY custom-agent shape. It is
 // shared by generation and token counting so both send the same content. A
@@ -2188,30 +2178,14 @@ func antigravitySignatureCacheScope(auth *cliproxyauth.Auth) string {
 	return scope
 }
 
-// geminiToAntigravityDocForAuth builds the upstream envelope and reports whether
-// it used the agent protocol.
-func geminiToAntigravityDocForAuth(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, derivedSessionIDs ...string) bool {
-	return geminiToAntigravityDocForAuthWithOptions(doc, selection, projectID, auth, false, derivedSessionIDs...)
-}
-
-func geminiToAntigravityDocForAuthWithOptions(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, preserveSafetySettings bool, derivedSessionIDs ...string) bool {
-	return geminiToAntigravityDocForAuthWithFailover(doc, selection, projectID, auth, preserveSafetySettings, false, false, derivedSessionIDs...)
-}
-
-func geminiToAntigravityDocForAuthWithFailover(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, preserveSafetySettings, crossAccountFailover, strict bool, derivedSessionIDs ...string) bool {
-	return geminiToAntigravityDocForAuthWithClientProfile(doc, selection, projectID, auth, preserveSafetySettings, crossAccountFailover, strict, false, false, derivedSessionIDs...)
-}
-
-func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, preserveSafetySettings, crossAccountFailover, strict, cliClientProfile, stableSessionIDs bool, derivedSessionIDs ...string) bool {
-	if doc == nil {
-		return false
-	}
-	helps.DeduplicateAntigravityPayloadObjectKeysDoc(doc)
-	modelName := selection.ID
-	helps.SetStringIfDifferentDoc(doc, "model", modelName)
-	helps.SetStringIfDifferentDoc(doc, "userAgent", "antigravity")
-
-	isImageModel := strings.Contains(strings.ToLower(modelName), "image")
+// resolveAntigravityRequestTypeDoc normalizes the request type on the document
+// and reports whether the model is an image model and the effective request
+// type. A missing or blank request type defaults by model and client profile,
+// a snake_case alias is promoted, and an unknown value is removed and
+// defaulted. Generation and token counting both call it, so the two paths agree
+// on whether a request is an agent request.
+func resolveAntigravityRequestTypeDoc(doc *ojson.Doc, modelName string, cliClientProfile bool) (isImageModel bool, reqType string) {
+	isImageModel = strings.Contains(strings.ToLower(modelName), "image")
 	deleteAllRequestTypes := func() {
 		for _, key := range []string{"requestType", "request_type"} {
 			for doc.Get(key).Exists() {
@@ -2239,7 +2213,7 @@ func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cl
 			}
 		}
 	}
-	reqType := ""
+	reqType = ""
 	switch {
 	case !reqTypeRes.Exists() || (reqTypeRes.Type == ojson.String && strings.TrimSpace(reqTypeRes.Str) == ""):
 		if isImageModel {
@@ -2273,6 +2247,33 @@ func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cl
 			reqType = ""
 		}
 	}
+	return isImageModel, reqType
+}
+
+// geminiToAntigravityDocForAuth builds the upstream envelope and reports whether
+// it used the agent protocol.
+func geminiToAntigravityDocForAuth(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, derivedSessionIDs ...string) bool {
+	return geminiToAntigravityDocForAuthWithOptions(doc, selection, projectID, auth, false, derivedSessionIDs...)
+}
+
+func geminiToAntigravityDocForAuthWithOptions(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, preserveSafetySettings bool, derivedSessionIDs ...string) bool {
+	return geminiToAntigravityDocForAuthWithFailover(doc, selection, projectID, auth, preserveSafetySettings, false, false, derivedSessionIDs...)
+}
+
+func geminiToAntigravityDocForAuthWithFailover(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, preserveSafetySettings, crossAccountFailover, strict bool, derivedSessionIDs ...string) bool {
+	return geminiToAntigravityDocForAuthWithClientProfile(doc, selection, projectID, auth, preserveSafetySettings, crossAccountFailover, strict, false, false, derivedSessionIDs...)
+}
+
+func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, preserveSafetySettings, crossAccountFailover, strict, cliClientProfile, stableSessionIDs bool, derivedSessionIDs ...string) bool {
+	if doc == nil {
+		return false
+	}
+	helps.DeduplicateAntigravityPayloadObjectKeysDoc(doc)
+	modelName := selection.ID
+	helps.SetStringIfDifferentDoc(doc, "model", modelName)
+	helps.SetStringIfDifferentDoc(doc, "userAgent", "antigravity")
+
+	isImageModel, reqType := resolveAntigravityRequestTypeDoc(doc, selection.ID, cliClientProfile)
 	helps.CanonicalizeAntigravityLabelsDoc(doc)
 	helps.ScrubAntigravityForbiddenLabelsDoc(doc)
 	if !isImageModel && reqType == "agent" && helps.ShouldPromoteAntigravitySubagentRequestTypeDoc(doc) {
@@ -2406,6 +2407,7 @@ func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cl
 		_ = doc.Set("request.sessionId", sessionID)
 		if isAntigravityAgentRequestType(reqType) {
 			helps.ApplyAntigravityAgentEnvelopeWithStableIDs(doc, auth, sessionID, modelName, selection.Enum, crossAccountFailover, strict, stableSessionIDs)
+
 			if authID != "" && !stableSessionIDs {
 				if effectiveCascade := strings.TrimSpace(doc.Get("request.labels.cascade_id").String()); effectiveCascade != "" {
 					_ = doc.Set("request.sessionId", helps.HashAntigravitySessionID([]byte(effectiveCascade)))

@@ -583,3 +583,69 @@ func TestAGYAggregateReplayMatchesDownstreamToolNamedCallMCPTool(t *testing.T) {
 		})
 	}
 }
+
+// A parameterless call whose synthetic argument is restored changes the
+// document after the turn's layout anchors were cached. The unsigned sibling
+// that follows it in the same turn must then be compared against anchors
+// computed from the restored arguments. With stale anchors the sibling fails
+// the layout comparison, and no later pass can recover it: the leading call
+// now carries the raw arguments and no longer matches the cleaned comparison,
+// so its signature is never available to anchor the sibling.
+func TestAGYAggregateReplayReanchorsAfterRestoringSignedArguments(t *testing.T) {
+	internalcache.ClearAntigravityCredentialSignatures()
+	t.Cleanup(internalcache.ClearAntigravityCredentialSignatures)
+	const leadID = "native-lead"
+	const sibID = "native-sibling"
+	leadSig := strings.Repeat("l", 128)
+	rawLeadArgs := `{"reason":"call the tool"}`
+	leadStable := util.GeminiClaudeToolUseID(leadID, "ping", rawLeadArgs)
+	const leadCall = "request.contents.1.parts.0.functionCall"
+	const sibCall = "request.contents.1.parts.1.functionCall"
+	const leadResult = "request.contents.2.parts.0.functionResponse"
+	const sibResult = "request.contents.2.parts.1.functionResponse"
+	// The caller sends the cleaned {} for the leading call; the sibling is an
+	// ordinary call that was returned without a signature of its own.
+	doc := ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[{"name":"ping"},{"name":"note"}]}],"contents":[{"role":"user","parts":[{"text":"first"}]},{"role":"model","parts":[{"functionCall":{"name":"ping","args":{}}},{"functionCall":{"id":"caller-sibling","name":"note","args":{"priority":1}}}]},{"role":"user","parts":[{"functionResponse":{"name":"ping","response":{"result":"pong"}}},{"functionResponse":{"id":"caller-sibling","name":"note","response":{"result":"ok"}}}]}]}}`)
+	sibStable := util.GeminiClaudeToolUseID(sibID, "note", `{"priority":1}`)
+	_ = doc.Set(leadCall+".id", leadStable)
+	_ = doc.Set(leadResult+".id", leadStable)
+	_ = doc.Set(sibCall+".id", sibStable)
+	_ = doc.Set(sibResult+".id", sibStable)
+
+	lead := ojson.NewDoc(buildAntigravityFunctionCallPartItem(1, 0, 0, ojson.Parse(`{"name":"call_mcp_tool","id":"native-lead","args":{"ServerName":"tools","ToolName":"ping","Arguments":`+rawLeadArgs+`}}`), leadSig))
+	_ = lead.Set("type", antigravityAGYAggregateCall)
+	sibling := ojson.NewDoc(buildAntigravityFunctionCallPartItem(1, 1, 0, ojson.Parse(`{"name":"call_mcp_tool","id":"native-sibling","args":{"ServerName":"tools","ToolName":"note","Arguments":{"priority":1}}}`), ""))
+	_ = sibling.Set("type", antigravityAGYAggregateCall)
+	// Anchors as the observe side recorded them: each call's anchor is taken
+	// after the calls that precede it in the turn.
+	leadUpstream := `{"id":"native-lead","name":"call_mcp_tool","args":{"ServerName":"tools","ToolName":"ping","Arguments":` + rawLeadArgs + `}}`
+	sibUpstream := `{"id":"native-sibling","name":"call_mcp_tool","args":{"ServerName":"tools","ToolName":"note","Arguments":{"priority":1}}}`
+	index := newAntigravityReplayRequestIndex(doc.Bytes())
+	_ = lead.Set("contextHash", index.contextFingerprint(1))
+	_ = lead.Set("agyLayoutAnchor", antigravityAGYRecordedLayoutAnchor(ojson.Parse(leadUpstream)))
+	_ = sibling.Set("contextHash", index.contextFingerprint(1))
+	_ = sibling.Set("agyLayoutAnchor", antigravityAGYRecordedLayoutAnchor(ojson.Parse(leadUpstream), ojson.Parse(sibUpstream)))
+	ctx := context.WithValue(internalcache.WithSignatureCacheScope(context.Background(), "reanchor-owner"), antigravityAGYAggregateReplayKey{}, "tools")
+	internalcache.RecordAntigravityCredentialSignatureContext(ctx, "reanchor-owner", leadSig)
+
+	// A Claude request whose ping tool declares no parameters: the translator
+	// strips the synthetic reason from what the caller sees, so the comparison
+	// has to normalize the ledger arguments the same way.
+	original := []byte(`{"tools":[{"name":"ping","description":"Ping.","input_schema":{"type":"object","properties":{},"additionalProperties":false}},{"name":"note","description":"Note.","input_schema":{"type":"object","properties":{"priority":{"type":"integer"}},"required":["priority"]}}],"messages":[{"role":"user","content":"first"}]}`)
+	translated := []byte(`{"tools":[{"functionDeclarations":[{"name":"ping","parameters":{"type":"OBJECT","properties":{"reason":{"type":"STRING","description":"reason"}},"required":["reason"]}},{"name":"note","parameters":{"type":"OBJECT","properties":{"priority":{"type":"INTEGER"}},"required":["priority"]}}]}]}`)
+	schemas := antigravityAGYReplaySchemas{originalRequest: original, translatedRequest: translated}
+	kept, _ := applyAntigravityAGYAggregateReplayWithSchemas(ctx, doc, [][]byte{lead.Bytes(), sibling.Bytes()}, schemas)
+	if len(kept) != 2 {
+		t.Fatalf("want both calls restored, got %d: %s", len(kept), doc.String())
+	}
+	if got := doc.Get(leadCall + ".id").String(); got != leadID {
+		t.Fatalf("leading native id = %q, want %q", got, leadID)
+	}
+	// The unsigned sibling gets its correlation ID but never a signature.
+	if got := doc.Get(sibCall + ".id").String(); got != sibID {
+		t.Fatalf("sibling native id = %q, want %q", got, sibID)
+	}
+	if doc.Get(sibCall + ".thoughtSignature").Exists() {
+		t.Fatalf("the unsigned sibling received a signature: %s", doc.String())
+	}
+}

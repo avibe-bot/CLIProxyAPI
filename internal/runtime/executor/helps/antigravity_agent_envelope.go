@@ -1415,7 +1415,17 @@ func applyAntigravityAgentEnvelope(doc *ojson.Doc, auth *cliproxyauth.Auth, sess
 	_ = doc.Set("request.labels.used_claude", strconv.FormatBool(usedClaude))
 	_ = doc.Set("request.labels.used_claude_conservative", strconv.FormatBool(usedClaudeConservative))
 	_ = doc.Set("request.labels.used_non_gemini_model", strconv.FormatBool(usedNonGemini))
-	if hasCredIdentity || strings.TrimSpace(doc.Get("request.sessionId").String()) == "" {
+	// Under stable IDs the wire sessionId is the deterministic seed, not the
+	// cascade hash. The session package derives a conversation's identity from
+	// the sessionId the request carries, so a follow-up that echoes the cascade
+	// hash would name a different conversation each turn and reseed the cascade
+	// and trajectory. Echoing the seed derives the same identity again, with no
+	// alias state, which is what a restart or an eviction needs. The cascade and
+	// trajectory are derived from the seed before this point and do not depend
+	// on which value is written here.
+	if stable && strings.TrimSpace(sessionID) != "" {
+		_ = doc.Set("request.sessionId", sessionID)
+	} else if hasCredIdentity || strings.TrimSpace(doc.Get("request.sessionId").String()) == "" {
 		_ = doc.Set("request.sessionId", HashAntigravitySessionID([]byte(effectiveCascade)))
 	}
 	sanitizeAntigravityAgentLabelsDoc(doc)

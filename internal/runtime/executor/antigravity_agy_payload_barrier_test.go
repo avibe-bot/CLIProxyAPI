@@ -503,3 +503,56 @@ func TestAntigravityAGYProfileCountTokensRendersTheSanitizedCatalog(t *testing.T
 		t.Fatalf("the count prompt embeds the unsanitized schema: %.600q", countPrompt)
 	}
 }
+
+// Token counting decides whether a request is an agent request the way
+// generation does, not from the raw field. Generation defaults a missing or
+// blank request type by model and client profile and promotes the snake_case
+// alias, so a native request with requestType "" is custom_agent and an image
+// model without a type is image_gen. Deciding on the raw field counts a
+// different envelope than the one generation sends. The count request keeps
+// its own top-level shape: the caller's requestType is passed through as
+// before and is not normalized onto it.
+func TestAntigravityAGYProfileCountTokensUsesGenerationRequestType(t *testing.T) {
+	cfg := &config.Config{Antigravity: agyBarrierConfig()}
+	exec := NewAntigravityExecutor(cfg)
+	for _, tc := range []struct {
+		name, model, payload string
+		wantAGY              bool
+	}{
+		{name: "no request type on a text model", model: "gemini-3-flash", payload: `{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`, wantAGY: true},
+		{name: "blank request type on a text model", model: "gemini-3-flash", payload: `{"requestType":"","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`, wantAGY: true},
+		{name: "snake_case request type", model: "gemini-3-flash", payload: `{"request_type":"custom_agent","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`, wantAGY: true},
+		{name: "no request type on an image model", model: "gemini-3-pro-image", payload: `{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`, wantAGY: false},
+		{name: "explicit agent type on an image model", model: "gemini-3-pro-image", payload: `{"requestType":"agent","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`, wantAGY: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body []byte
+			rt := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				body, _ = io.ReadAll(req.Body)
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"totalTokens":42}`))}, nil
+			})
+			auth := &cliproxyauth.Auth{ID: tc.name, Provider: "antigravity", RegistrationEpoch: 1, Metadata: map[string]any{
+				"access_token": "tok", "refresh_token": "rt", "project_id": "proj-ct-type", "expired": time.Now().Add(time.Hour).Format(time.RFC3339)}}
+			_, errCount := exec.CountTokens(context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(rt)), auth,
+				cliproxyexecutor.Request{Model: tc.model, Payload: []byte(tc.payload)},
+				cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatAntigravity, ResponseFormat: sdktranslator.FormatAntigravity})
+			if errCount != nil {
+				t.Fatalf("CountTokens: %v", errCount)
+			}
+			sent := ojson.NewDoc(body)
+			if got := containsAllStrings(sent.Get("request.systemInstruction.parts.0.text").Str, "<System Prompt>"); got != tc.wantAGY {
+				t.Fatalf("AGY envelope counted = %t, want %t: %s", got, tc.wantAGY, body)
+			}
+			// Both spellings of the caller's top-level request type are passed
+			// through exactly as sent: neither is normalized onto the count
+			// request by the decision above.
+			callerDoc := ojson.NewDocString(tc.payload)
+			for _, key := range []string{"requestType", "request_type"} {
+				callerValue, sentValue := callerDoc.Get(key), sent.Get(key)
+				if callerValue.Exists() != sentValue.Exists() || callerValue.Raw != sentValue.Raw {
+					t.Fatalf("the count request's %s was changed: sent %q, caller %q", key, sentValue.Raw, callerValue.Raw)
+				}
+			}
+		})
+	}
+}

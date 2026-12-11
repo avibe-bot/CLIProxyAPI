@@ -88,6 +88,11 @@ func antigravityAGYProjectedToolCall(call ojson.Result) (name, arguments string,
 	}
 	arguments = "{}"
 	if value := args.Get("Arguments"); value.Exists() {
+		// functionCall.args must be a JSON object; a stray string/number here
+		// would produce an invalid args value on the wire.
+		if !value.IsObject() {
+			return "", "", false
+		}
 		arguments = value.Raw
 	}
 	return name, arguments, true

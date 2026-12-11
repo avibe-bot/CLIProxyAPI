@@ -1390,8 +1390,15 @@ func applyAntigravityAGYAggregateReplayWithSchemas(ctx context.Context, doc *ojs
 		last, anchorSignature = antigravityReplayPartKey{entry.content, entry.part}, ownedSignature
 		lastLocation = antigravityReplayPartKey{loc.contentIndex, loc.partIndex}
 		retained = append(retained, antigravityAGYRestoredItem{raw: entry.raw, location: lastLocation})
-		if key != id {
+		if changed {
+			// The document now differs from what the index and the cached
+			// anchors were built from, whether the native ID or the signed
+			// arguments were written. Rebuild the index, and drop this
+			// content's anchors so a later call in the same turn is compared
+			// against anchors computed from the restored arguments rather than
+			// from the caller's cleaned view of them.
 			index = newAntigravityReplayRequestIndexFromFields(doc.Get, nil, false)
+			delete(anchors, entry.content)
 		}
 	}
 	return retained, mutated

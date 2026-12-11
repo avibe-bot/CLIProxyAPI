@@ -3674,7 +3674,11 @@ func TestPrepareAntigravityGeminiReasoningReplayMatchesAGYUnwrappedHistory(t *te
 // antigravityAGYRecordedLayoutAnchor is the anchor the observe side records for
 // an upstream wrapper: the projected downstream call inside the same visible
 // text layout as the match side sees.
-func antigravityAGYRecordedLayoutAnchor(upstreamCall ojson.Result) string {
+func antigravityAGYRecordedLayoutAnchor(upstreamCalls ...ojson.Result) string {
 	var layout antigravityAGYReplayLayout
-	return layout.call(upstreamCall)
+	anchor := ""
+	for _, call := range upstreamCalls {
+		anchor = layout.call(call)
+	}
+	return anchor
 }

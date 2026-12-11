@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/MoeForge/moego/ojson"
 )
@@ -234,5 +235,21 @@ func TestAntigravityAGYToolProfileDisablesStreamingArgsAcrossSpellings(t *testin
 				t.Fatalf("declaration = %q, want call_mcp_tool", got)
 			}
 		})
+	}
+}
+
+func TestAntigravityAGYToolCatalogTruncatesOnRuneBoundary(t *testing.T) {
+	// 300 multi-byte runes: a byte slice at 200 would split a character.
+	desc := strings.Repeat("汉", 300) + "."
+	doc := ojson.NewDocString(`{"request":{"tools":[{"functionDeclarations":[{"name":"alpha","description":"` + desc + `","parameters":{"type":"OBJECT","properties":{"p":{"type":"STRING"}},"required":["p"]}}]}]}}`)
+	profile, _ := ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
+	if !utf8.ValidString(profile.Catalog) {
+		t.Fatalf("catalog is not valid UTF-8 after truncation: %q", profile.Catalog)
+	}
+	if !strings.Contains(profile.Catalog, "…") {
+		t.Fatalf("oversized description should be truncated with an ellipsis: %s", profile.Catalog)
+	}
+	if strings.Contains(profile.Catalog, "\uFFFD") {
+		t.Fatalf("truncation produced a replacement character: %s", profile.Catalog)
 	}
 }

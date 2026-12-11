@@ -1052,7 +1052,10 @@ func newAntigravityAuthHTTPClient(cfg *config.Config) *http.Client {
 }
 
 func (o *AntigravityAuth) shortUserAgent() string {
-	if strings.EqualFold(strings.TrimSpace(o.clientProfile), "cli") {
+	o.endpointMu.RLock()
+	profile := o.clientProfile
+	o.endpointMu.RUnlock()
+	if strings.EqualFold(strings.TrimSpace(profile), "cli") {
 		return misc.AntigravityCLIUserAgentForPlatform(o.platform)
 	}
 	return misc.AntigravityUserAgentForPlatform(o.platform)

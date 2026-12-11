@@ -396,8 +396,8 @@ func renderAntigravityAGYToolCatalog(serverName string, tools []AntigravityAGYTo
 	for _, tool := range tools {
 		line := "- " + serverName + "." + tool.Name + "(" + antigravityAGYToolSignature(tool.Parameters) + ")"
 		if desc := antigravityAGYFirstSentence(tool.Description); desc != "" {
-			if !strings.EqualFold(strings.TrimSpace(mode), "full") && len(desc) > 200 {
-				desc = desc[:200] + "…"
+			if !strings.EqualFold(strings.TrimSpace(mode), "full") {
+				desc = antigravityAGYTruncateRunes(desc, 200)
 			}
 			line += " — " + desc
 		}
@@ -528,6 +528,20 @@ func antigravityAGYTypeName(raw string) string {
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}
+}
+
+// antigravityAGYTruncateRunes shortens s to at most max runes, appending an
+// ellipsis when it had to cut. Slicing by bytes would split a multi-byte
+// character and produce invalid UTF-8 in the catalogue line.
+func antigravityAGYTruncateRunes(s string, max int) string {
+	if max <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
 }
 
 func antigravityAGYFirstSentence(description string) string {

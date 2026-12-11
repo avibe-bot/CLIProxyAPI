@@ -85,7 +85,19 @@ func (e *AntigravityExecutor) CountTokens(ctx context.Context, auth *cliproxyaut
 	// cleaned schema generation sends; the later cleanup cannot reach schema
 	// text already embedded there.
 	sanitizeAntigravityRequestSchemasForModelIfNeededDoc(selection.ID, doc)
-	if antigravityAgentDoc(doc) {
+	// Resolve the request type the way generation does, before the content
+	// profile decides whether this is an agent request: generation defaults a
+	// missing or blank type by model and client profile and promotes the
+	// snake_case alias, so a native request with requestType "" is custom_agent
+	// and an image model without a type is image_gen. Deciding on the raw field
+	// would count a different envelope than the one generation sends.
+	//
+	// The resolution is evaluated on a copy. It also normalizes the request
+	// type on the document it is given, and the count request keeps its own
+	// top-level shape: the caller's requestType is passed through as before.
+	probe := ojson.NewDoc(doc.Bytes())
+	_, reqType := resolveAntigravityRequestTypeDoc(probe, selection.ID, antigravityCLIProfileActive(auth, e.cfg))
+	if isAntigravityAgentRequestType(reqType) {
 		agyOpts, agyProfile = e.antigravityAGYProfileFromDoc(doc, selection.ID)
 	}
 	if agyProfile != nil {
