@@ -22,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	antigravitygemini "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/antigravity/gemini"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -198,9 +199,19 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 		// requested model itself is not listed). Select that model here so the
 		// request builder keeps it instead of overwriting it with selection.ID.
 		if searchModel := antigravityWebSearchEnvelopeModel(prepared.translated); searchModel != "" && searchModel != model.ID {
-			if selected := cliproxyauth.SelectAntigravityModel(translateCtx, credential, searchModel, string(model.Level), e.cfg); selected.ID != "" {
-				model = helps.AntigravityRequestModel{AntigravityModelSelection: selected, Level: model.Level}
-				prepared.model = model
+			selected, okSelected := antigravityWebSearchExecutionModelForCredential(translateCtx, e.cfg, credential, searchModel, model.Level)
+			if !okSelected {
+				return cliproxyauth.RejectAntigravityTarget(fmt.Errorf("antigravity web search model unavailable for credential %s", credential.ID))
+			}
+			model = selected
+			prepared.model = model
+			if model.ID != baseModel {
+				if errCooldown := cliproxyauth.CheckAntigravityTargetModel(translateCtx, credential, model.ID, time.Now(), useCredits); errCooldown != nil {
+					return rejectCooldown(model.ID, errCooldown)
+				}
+			}
+			if errCooldown := e.checkAntigravityRequestCooldown(translateCtx, credential, model.ID, countTokens); errCooldown != nil {
+				return rejectCooldown(model.ID, errCooldown)
 			}
 		}
 		return nil
@@ -237,6 +248,49 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 		cliproxyexecutor.SetUpstreamAttemptModel(ctx, prepared.model.ID)
 	}
 	return prepared, nil
+}
+
+// antigravityWebSearchExecutionModelForCredential resolves the web-search
+// execution model against the selected credential's own model list, so a
+// fallback never names a model another credential exposes or this one excludes.
+func antigravityWebSearchExecutionModelForCredential(ctx context.Context, cfg *config.Config, credential *cliproxyauth.Auth, envelopeModel string, level thinking.ThinkingLevel) (helps.AntigravityRequestModel, bool) {
+	if credential == nil || strings.TrimSpace(credential.ID) == "" {
+		return helps.AntigravityRequestModel{}, false
+	}
+	models := registry.GetGlobalRegistry().GetModelsForClient(credential.ID)
+	if len(models) == 0 {
+		return helps.AntigravityRequestModel{}, false
+	}
+	normalizedEnvelope := strings.TrimSpace(thinking.ParseSuffix(strings.TrimSpace(envelopeModel)).ModelName)
+	chosen := ""
+	fallback := ""
+	for _, m := range models {
+		if m == nil || !m.SupportsWebSearch {
+			continue
+		}
+		id := strings.TrimSpace(thinking.ParseSuffix(strings.TrimSpace(m.ID)).ModelName)
+		if id == "" {
+			continue
+		}
+		if id == normalizedEnvelope {
+			chosen = id
+			break
+		}
+		if fallback == "" {
+			fallback = id
+		}
+	}
+	if chosen == "" {
+		chosen = fallback
+	}
+	if chosen == "" {
+		return helps.AntigravityRequestModel{}, false
+	}
+	selected := cliproxyauth.SelectAntigravityModel(ctx, credential, chosen, string(level), cfg)
+	if selected.ID == "" {
+		return helps.AntigravityRequestModel{}, false
+	}
+	return helps.AntigravityRequestModel{AntigravityModelSelection: selected, Level: level}, true
 }
 
 // antigravityWebSearchEnvelopeModel returns the execution model of a

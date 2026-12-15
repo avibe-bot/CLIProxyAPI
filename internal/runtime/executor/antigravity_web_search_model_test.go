@@ -13,11 +13,17 @@ import (
 
 func TestAntigravityPrepareRequestUsesWebSearchExecutionModel(t *testing.T) {
 	reg := registry.GetGlobalRegistry()
-	reg.RegisterClient("ag-websearch-prepare-test", "antigravity", []*registry.ModelInfo{
+	reg.RegisterClient("ag-websearch-prepare", "antigravity", []*registry.ModelInfo{
 		{ID: "gemini-4-neon"},
 		{ID: "gemini-3.5-flash-lite", SupportsWebSearch: true},
 	})
-	t.Cleanup(func() { reg.UnregisterClient("ag-websearch-prepare-test") })
+	reg.RegisterClient("ag-websearch-prepare-no-search", "antigravity", []*registry.ModelInfo{
+		{ID: "gemini-4-neon"},
+	})
+	t.Cleanup(func() {
+		reg.UnregisterClient("ag-websearch-prepare")
+		reg.UnregisterClient("ag-websearch-prepare-no-search")
+	})
 
 	exec := &AntigravityExecutor{cfg: &config.Config{}}
 	auth := newIssue7881TestAuth("ag-websearch-prepare")
@@ -38,5 +44,12 @@ func TestAntigravityPrepareRequestUsesWebSearchExecutionModel(t *testing.T) {
 	}
 	if got := doc.Get("model").String(); got != "gemini-3.5-flash-lite" {
 		t.Fatalf("translated model = %q, want gemini-3.5-flash-lite", got)
+	}
+
+	// A credential whose own catalog has no web-search model is rejected
+	// instead of naming a model from the provider-wide union.
+	noSearch := newIssue7881TestAuth("ag-websearch-prepare-no-search")
+	if _, errNoSearch := exec.prepareAntigravityRequest(context.Background(), noSearch, req, opts, "gemini-4-neon", false, false); errNoSearch == nil {
+		t.Fatalf("credential without a web-search model should be rejected")
 	}
 }
