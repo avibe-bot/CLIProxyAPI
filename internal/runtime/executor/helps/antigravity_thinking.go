@@ -236,9 +236,15 @@ func ApplyAntigravityRequestThinkingDoc(doc *ojson.Doc, req cliproxyexecutor.Req
 		if len(originalSource) == 0 {
 			originalSource = req.Payload
 		}
-		summary := translatedRequestSummaryConfigDoc(sdktranslator.Default(), doc, req.Payload, originalSource, model.ID, from, "antigravity")
-		selectedInfo := registry.GetGlobalRegistry().GetModelInfo(model.ID, "antigravity")
-		return thinking.ApplyThinkingWithFallbackModelInfoAndSummaryDoc(doc, req.Payload, model.ID, from, "antigravity", "antigravity", selectedInfo, summary)
+		// Carry the caller's original thinking suffix into the selected
+		// model so its precedence over body settings is preserved.
+		execModel := strings.TrimSpace(model.ID)
+		if parsed := thinking.ParseSuffix(strings.TrimSpace(req.Model)); parsed.HasSuffix && !thinking.ParseSuffix(execModel).HasSuffix {
+			execModel += "(" + parsed.RawSuffix + ")"
+		}
+		summary := translatedRequestSummaryConfigDoc(sdktranslator.Default(), doc, req.Payload, originalSource, execModel, from, "antigravity")
+		selectedInfo := registry.GetGlobalRegistry().GetModelInfo(strings.TrimSpace(model.ID), "antigravity")
+		return thinking.ApplyThinkingWithFallbackModelInfoAndSummaryDoc(doc, req.Payload, execModel, from, "antigravity", "antigravity", selectedInfo, summary)
 	}
 	if model.MaxOutputTokens <= 0 || level == "" {
 		return ApplyRequestThinkingDoc(doc, req, opts, from, "antigravity", "antigravity")
