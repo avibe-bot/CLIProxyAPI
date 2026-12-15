@@ -339,6 +339,24 @@ func TestAntigravityWebSearchExecutionModelFallsBackToAccountWebSearchModel(t *t
 	}
 }
 
+func TestAntigravityWebSearchExecutionModelMatchesNativeIdentityBehindAlias(t *testing.T) {
+	registryRef := GetGlobalRegistry()
+	registryRef.RegisterClient("test-antigravity-websearch-alias", "antigravity", []*ModelInfo{
+		{ID: "neon-alias", SourceModelID: "gemini-4-neon"},
+		{ID: "search-lite", SourceModelID: "gemini-3.5-flash-lite", SupportsWebSearch: true},
+	})
+	t.Cleanup(func() {
+		registryRef.UnregisterClient("test-antigravity-websearch-alias")
+	})
+
+	if got := AntigravityWebSearchExecutionModel("gemini-4-neon"); got != "gemini-3.5-flash-lite" {
+		t.Fatalf("AntigravityWebSearchExecutionModel(native request behind alias) = %q, want native web-search model", got)
+	}
+	if got := AntigravityWebSearchExecutionModel("gemini-3.5-flash-lite"); got != "gemini-3.5-flash-lite" {
+		t.Fatalf("AntigravityWebSearchExecutionModel(native capable model behind alias) = %q, want native model id", got)
+	}
+}
+
 func TestAntigravityStaticThinkingVariantSupportsWebSearch(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
