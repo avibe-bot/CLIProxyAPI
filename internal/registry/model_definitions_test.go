@@ -318,6 +318,27 @@ func TestAntigravityWebSearchModelForRequiresRequestedModelCapability(t *testing
 	}
 }
 
+func TestAntigravityWebSearchExecutionModelFallsBackToAccountWebSearchModel(t *testing.T) {
+	registryRef := GetGlobalRegistry()
+	registryRef.RegisterClient("test-antigravity-websearch-exec-route", "antigravity", []*ModelInfo{
+		{ID: "gemini-route-exec-test"},
+		{ID: "gemini-web-search-exec-test", SupportsWebSearch: true},
+	})
+	t.Cleanup(func() {
+		registryRef.UnregisterClient("test-antigravity-websearch-exec-route")
+	})
+
+	if got := AntigravityWebSearchExecutionModel("gemini-route-exec-test"); got != "gemini-web-search-exec-test" {
+		t.Fatalf("AntigravityWebSearchExecutionModel(incapable antigravity model) = %q, want the account web-search model", got)
+	}
+	if got := AntigravityWebSearchExecutionModel("gemini-web-search-exec-test"); got != "gemini-web-search-exec-test" {
+		t.Fatalf("AntigravityWebSearchExecutionModel(capable model) = %q, want itself", got)
+	}
+	if got := AntigravityWebSearchExecutionModel("unknown-model"); got != "" {
+		t.Fatalf("AntigravityWebSearchExecutionModel(unknown) = %q, want empty", got)
+	}
+}
+
 func TestAntigravityStaticThinkingVariantSupportsWebSearch(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

@@ -127,6 +127,44 @@ func AntigravityWebSearchModelFor(modelID string) string {
 	return ""
 }
 
+// AntigravityWebSearchExecutionModel returns the Antigravity model that runs
+// the web_search request for modelID. A model the account catalog lists for
+// web search runs it itself. Any other Antigravity model falls back to the
+// account's web-search model (fetchAvailableModels.webSearchModelIds), since
+// the search is a separate request; a model the Antigravity provider does not
+// serve returns "".
+func AntigravityWebSearchExecutionModel(modelID string) string {
+	if capable := AntigravityWebSearchModelFor(modelID); capable != "" {
+		return capable
+	}
+	modelID = normalizeAntigravityCapabilityModelID(modelID)
+	if modelID == "" {
+		return ""
+	}
+	requestedFound := false
+	fallback := ""
+	for _, model := range GetGlobalRegistry().GetAvailableModelsByProvider("antigravity") {
+		if model == nil {
+			continue
+		}
+		currentModelID := normalizeAntigravityCapabilityModelID(model.ID)
+		if currentModelID == "" {
+			continue
+		}
+		if currentModelID == modelID {
+			requestedFound = true
+			continue
+		}
+		if fallback == "" && model.SupportsWebSearch {
+			fallback = currentModelID
+		}
+	}
+	if requestedFound {
+		return fallback
+	}
+	return ""
+}
+
 // AntigravityStaticThinkingVariantSupportsWebSearch reports whether a grouped
 // Antigravity thinking variant inherits native web search support from a
 // static Antigravity model definition in the same thinking group.
