@@ -268,7 +268,8 @@ func antigravityWebSearchExecutionModelForCredential(ctx context.Context, cfg *c
 		if m == nil || !m.SupportsWebSearch {
 			continue
 		}
-		id := strings.TrimSpace(thinking.ParseSuffix(strings.TrimSpace(m.ID)).ModelName)
+		// Use the native upstream identity, not a published OAuth alias.
+		id := strings.TrimSpace(thinking.ParseSuffix(strings.TrimSpace(antigravityWebSearchNativeModelID(m))).ModelName)
 		if id == "" {
 			continue
 		}
@@ -291,6 +292,21 @@ func antigravityWebSearchExecutionModelForCredential(ctx context.Context, cfg *c
 		return helps.AntigravityRequestModel{}, false
 	}
 	return helps.AntigravityRequestModel{AntigravityModelSelection: selected, Level: level}, true
+}
+
+// antigravityWebSearchNativeModelID returns the upstream model behind a
+// published registry route, falling back to the published id when the route
+// carries no separate source identity.
+func antigravityWebSearchNativeModelID(m *registry.ModelInfo) string {
+	if m == nil {
+		return ""
+	}
+	for _, candidate := range []string{m.SourceModelID, m.OAuthAliasSource, m.MetadataModelID, m.ID} {
+		if id := strings.TrimSpace(candidate); id != "" {
+			return id
+		}
+	}
+	return ""
 }
 
 // antigravityWebSearchEnvelopeModel returns the execution model of a
