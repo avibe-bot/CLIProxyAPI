@@ -190,7 +190,20 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 		}
 		var errTranslate error
 		prepared.originalTranslated, prepared.translated, errTranslate = helps.TranslateRequestEnvelopePairWithCodexMultiAgentV2(translateCtx, opts.Headers, e.cfg, from, to, envelope, original, original)
-		return errTranslate
+		if errTranslate != nil {
+			return errTranslate
+		}
+		// The web-search translator resolves the model that runs the separate
+		// web_search request (the account's webSearchModelIds model when the
+		// requested model itself is not listed). Select that model here so the
+		// request builder keeps it instead of overwriting it with selection.ID.
+		if searchModel := antigravityWebSearchEnvelopeModel(prepared.translated); searchModel != "" && searchModel != model.ID {
+			if selected := cliproxyauth.SelectAntigravityModel(translateCtx, credential, searchModel, string(model.Level), e.cfg); selected.ID != "" {
+				model = helps.AntigravityRequestModel{AntigravityModelSelection: selected, Level: model.Level}
+				prepared.model = model
+			}
+		}
+		return nil
 	}
 	// A translation refusal must precede token refresh and any upstream request.
 	if errTranslate := translate(auth); errTranslate != nil {
@@ -224,6 +237,19 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 		cliproxyexecutor.SetUpstreamAttemptModel(ctx, prepared.model.ID)
 	}
 	return prepared, nil
+}
+
+// antigravityWebSearchEnvelopeModel returns the execution model of a
+// translated web_search envelope, or "" for any other request.
+func antigravityWebSearchEnvelopeModel(payload []byte) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	doc := ojson.NewDoc(payload)
+	if strings.TrimSpace(doc.Get("requestType").String()) != "web_search" {
+		return ""
+	}
+	return strings.TrimSpace(doc.Get("model").String())
 }
 
 func (e *AntigravityExecutor) checkAntigravityRequestCooldown(ctx context.Context, auth *cliproxyauth.Auth, model string, countTokens bool) error {
