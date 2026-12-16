@@ -122,11 +122,11 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 		errorPayload, wrote, errTerminate := writeResponsesWebsocketTerminalError(writer, wsTimelineLog, errMsg, nil)
 		if wrote {
 			log.Infof(
-				"responses websocket: downstream_out id=%s type=%d event=%s payload=%s",
+				"responses websocket: downstream_out id=%s type=%d event=%s bytes=%d",
 				sessionID,
 				websocket.TextMessage,
 				websocketPayloadEventType(errorPayload),
-				websocketPayloadPreview(errorPayload),
+				len(errorPayload),
 			)
 		}
 		cancel(errMsg.Error)
@@ -340,22 +340,22 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 					errorPayload, wrote, errTerminate := writeResponsesWebsocketTerminalError(writer, wsTimelineLog, payloadErrMsg, payloads[i])
 					if wrote {
 						log.Infof(
-							"responses websocket: downstream_out id=%s type=%d event=%s payload=%s",
+							"responses websocket: downstream_out id=%s type=%d event=%s bytes=%d",
 							sessionID,
 							websocket.TextMessage,
 							websocketPayloadEventType(errorPayload),
-							websocketPayloadPreview(errorPayload),
+							len(errorPayload),
 						)
 					}
 					cancel(payloadErrMsg.Error)
 					return completedOutput, completedResponseID, sortedStringSet(pendingToolCallIDs), payloadErrMsg, errTerminate
 				}
 				// log.Infof(
-				// 	"responses websocket: downstream_out id=%s type=%d event=%s payload=%s",
+				// 	"responses websocket: downstream_out id=%s type=%d event=%s bytes=%d",
 				// 	sessionID,
 				// 	websocket.TextMessage,
 				// 	websocketPayloadEventType(payloads[i]),
-				// 	websocketPayloadPreview(payloads[i]),
+				// 	len(payloads[i]),
 				// )
 				if turnEnded && opts.localInterrupt != nil && opts.localInterrupt.isActive() {
 					// Stop claiming local interrupts before the client can see

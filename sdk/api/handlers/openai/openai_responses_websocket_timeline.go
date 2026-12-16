@@ -215,20 +215,12 @@ func appendWebsocketEvent(builder *strings.Builder, eventType string, payload []
 
 func websocketPayloadEventType(payload []byte) string {
 	eventType := strings.TrimSpace(ojson.GetBytesNoCopy(payload, "type").String())
-	if eventType == "" {
-		return "-"
+	switch eventType {
+	case "error", "response.created", "response.completed", "response.done", "response.failed", "response.incomplete":
+		return eventType
+	default:
+		return "other"
 	}
-	return eventType
-}
-
-func websocketPayloadPreview(payload []byte) string {
-	trimmedPayload := bytes.TrimSpace(payload)
-	if len(trimmedPayload) == 0 {
-		return "<empty>"
-	}
-	previewText := strings.ReplaceAll(string(trimmedPayload), "\n", "\\n")
-	previewText = strings.ReplaceAll(previewText, "\r", "\\r")
-	return previewText
 }
 
 func isResponsesWebsocketCompletionEvent(eventType string) bool {

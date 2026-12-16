@@ -65,6 +65,7 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 	if selection.ID != baseModel {
 		reporter.SetAttemptModel(selection.ID)
 	}
+	ctx = e.withAntigravityAGYScopedReplay(ctx, req, opts, selection.ID)
 	doc := ojson.NewDoc(translated)
 	incomingContToken := helps.ExtractAntigravityRequestContinuationTokenDoc(doc)
 	isContinuationReq := incomingContToken != ""
@@ -410,7 +411,9 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 		if resumedReplayAcc != nil {
 			replayAccumulator = resumedReplayAcc.Clone()
 		} else {
-			replayAccumulator = newAntigravityReasoningReplayAccumulator(replayScope, replayRequestPayload)
+			scope := replayScope
+			scope.agyCapture = scope.agyCapture && antigravityAGYResponseMappingEnabled(e.cfg, selection.ID, translated)
+			replayAccumulator = newAntigravityReasoningReplayAccumulator(scope, replayRequestPayload)
 		}
 		var streamUsage helps.StreamUsageBuffer
 		streamUsage.SetRequestPayload(canonicalTranslated)
@@ -740,7 +743,9 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 				if resumedReplayAcc != nil {
 					replayAccumulator = resumedReplayAcc.Clone()
 				} else {
-					replayAccumulator = newAntigravityReasoningReplayAccumulator(replayScope, replayRequestPayload)
+					scope := replayScope
+					scope.agyCapture = scope.agyCapture && antigravityAGYResponseMappingEnabled(e.cfg, selection.ID, translated)
+					replayAccumulator = newAntigravityReasoningReplayAccumulator(scope, replayRequestPayload)
 				}
 				streamErr = nil
 				translatedClaudeErr = nil
@@ -797,6 +802,9 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 				reporter.ObserveResponseModel(p)
 
 				p = e.resolveWebSearchGroundingURLs(ctx, auth, baseURL, prepared.token, from, originalPayload, translated, p)
+				if antigravityAGYResponseMappingEnabled(e.cfg, selection.ID, translated) {
+					p = helps.RewriteAntigravityAGYToolResponse(p)
+				}
 				chunks := helps.TranslateStreamWithClaudeInputTokens(ctx, to, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translated, bytes.Clone(p), &param, claudeInputTokens)
 				helps.RecordApplyPatchStreamFailure(ctx, param, reporter, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage})
 				helps.CaptureTranslatedClaudeStreamError(responseFormat, chunks, &translatedClaudeErr, func(msg string) error {
@@ -1134,6 +1142,12 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 						workingPayload = helps.InjectAntigravityUsageMetadata(workingPayload, combinedUsage)
 					}
 
+					// Keep the original wrapped call in strict replay; projection stays
+					// on the client-facing path and on the legacy replay path.
+					rawReplayPayload := workingPayload
+					if antigravityAGYResponseMappingEnabled(e.cfg, selection.ID, translated) {
+						workingPayload = helps.RewriteAntigravityAGYToolResponse(workingPayload)
+					}
 					// Capture accounting before the client-facing filter renames usage.
 					streamUsage.ObserveAntigravityStream(workingPayload)
 					helps.ObserveAntigravitySafetySignals(antigravityAuthID(auth), workingPayload)
@@ -1141,7 +1155,11 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 						helps.RecordAntigravityResponseThoughtSignaturesForScope(ctx, sigOwnershipScope, workingPayload)
 					}
 					if replayAccumulator != nil {
-						replayAccumulator.ObserveSSELine(workingPayload)
+						if replayAccumulator.agyProjectedCalls {
+							replayAccumulator.ObserveSSELine(rawReplayPayload)
+						} else {
+							replayAccumulator.ObserveSSELine(workingPayload)
+						}
 					}
 					if tok != "" {
 						lastContToken = tok

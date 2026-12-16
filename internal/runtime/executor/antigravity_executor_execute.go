@@ -256,6 +256,7 @@ func (e *AntigravityExecutor) Execute(ctx context.Context, auth *cliproxyauth.Au
 	if selection.ID != baseModel {
 		reporter.SetAttemptModel(selection.ID)
 	}
+	ctx = e.withAntigravityAGYScopedReplay(ctx, req, opts, selection.ID)
 	doc := ojson.NewDoc(translated)
 	incomingContToken := helps.ExtractAntigravityRequestContinuationTokenDoc(doc)
 	isContinuationReq := incomingContToken != ""
@@ -791,6 +792,8 @@ unaryLegLoop:
 		callerScope := cliproxysession.AntigravityContinuationCallerScope(helps.APIKeyFromContext(ctx), opts.Metadata, req.Metadata)
 		cliproxysession.RememberAntigravityContinuationAuth(callerScope, contTok, antigravityAuthID(auth))
 	}
+	agyResponseMapping := antigravityAGYResponseMappingEnabled(e.cfg, selection.ID, translated)
+	replayScope.agyCapture = replayScope.agyCapture && agyResponseMapping
 	if !isKeepalive {
 		if multiLeg {
 			for _, rawChunk := range rawPayloads {
@@ -798,8 +801,14 @@ unaryLegLoop:
 			}
 		}
 		recordAntigravityResponseThoughtSignatures(ctx, auth, rawResponseBody)
+		if agyResponseMapping && !replayScope.agyCapture {
+			rawResponseBody = helps.RewriteAntigravityAGYToolResponse(rawResponseBody)
+		}
 	}
 	bodyBytes = e.resolveWebSearchGroundingURLs(ctx, auth, baseURL, prepared.token, from, originalPayload, translated, bodyBytes)
+	if agyResponseMapping {
+		bodyBytes = helps.RewriteAntigravityAGYToolResponse(bodyBytes)
+	}
 	var param any
 	converted := sdktranslator.TranslateNonStream(ctx, to, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translated, bodyBytes, &param)
 	if helps.ApplyPatchTranslationError(param) != nil || len(converted) == 0 {
@@ -994,6 +1003,7 @@ func (e *AntigravityExecutor) executeClaudeNonStream(ctx context.Context, auth *
 	if selection.ID != baseModel {
 		reporter.SetAttemptModel(selection.ID)
 	}
+	ctx = e.withAntigravityAGYScopedReplay(ctx, req, opts, selection.ID)
 	doc := ojson.NewDoc(translated)
 	incomingContToken := helps.ExtractAntigravityRequestContinuationTokenDoc(doc)
 	isContinuationReq := incomingContToken != ""
@@ -1085,6 +1095,7 @@ func (e *AntigravityExecutor) executeClaudeNonStream(ctx context.Context, auth *
 		}
 	}
 	if replayAccumulator == nil {
+		replayScope.agyCapture = replayScope.agyCapture && antigravityAGYResponseMappingEnabled(e.cfg, selection.ID, translated)
 		replayAccumulator = newAntigravityReasoningReplayAccumulator(replayScope, replayRequestPayload)
 	}
 	var (
@@ -1629,6 +1640,9 @@ claudeLegLoop:
 	resp = cliproxyexecutor.Response{Payload: aggregatedPayload}
 
 	resp.Payload = e.resolveWebSearchGroundingURLs(ctx, auth, baseURL, prepared.token, from, originalPayload, translated, resp.Payload)
+	if antigravityAGYResponseMappingEnabled(e.cfg, selection.ID, translated) {
+		resp.Payload = helps.RewriteAntigravityAGYToolResponse(resp.Payload)
+	}
 	reporter.ObserveResponseModel(resp.Payload)
 	var param any
 	converted := sdktranslator.TranslateNonStream(ctx, to, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translated, resp.Payload, &param)

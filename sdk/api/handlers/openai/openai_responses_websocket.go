@@ -429,9 +429,9 @@ func (w *responsesWebsocketWriter) closeForUpstreamDisconnect(err error, wsTimel
 			timelineLog.Append("response", payload, time.Now())
 		}
 		log.Infof(
-			"responses websocket: downstream_out disconnect_error event=%s payload=%s",
+			"responses websocket: downstream_out disconnect_error event=%s bytes=%d",
 			websocketPayloadEventType(payload),
-			websocketPayloadPreview(payload),
+			len(payload),
 		)
 	}
 	if errClose != nil && !errors.Is(errClose, websocket.ErrCloseSent) {
@@ -558,6 +558,10 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 // response events back as JSON websocket text messages. `response.interrupt`
 // is forwarded to the current Codex upstream socket without starting a new turn.
 func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
+	if wantsNativeResponses(c.Request) {
+		h.nativeResponses(c)
+		return
+	}
 	upgrader := responsesWebsocketUpgrader
 	upgrader.EnableCompression = responsesWebsocketCompressionEnabled.Load()
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, websocketUpgradeHeaders(c.Request))
@@ -885,11 +889,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		}
 		updateKeepAlive()
 		// log.Infof(
-		// 	"responses websocket: downstream_in id=%s type=%d event=%s payload=%s",
+		// 	"responses websocket: downstream_in id=%s type=%d event=%s bytes=%d",
 		// 	passthroughSessionID,
 		// 	msgType,
 		// 	websocketPayloadEventType(payload),
-		// 	websocketPayloadPreview(payload),
+		// 	len(payload),
 		// )
 		wsTimelineLog.BeginRequest()
 		wsTimelineLog.Append("request", payload, time.Now())
@@ -909,11 +913,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			markAPIResponseTimestamp(c)
 			errorPayload, errWrite := writeResponsesWebsocketError(writer, wsTimelineLog, errAuth)
 			log.Infof(
-				"responses websocket: downstream_out id=%s type=%d event=%s payload=%s",
+				"responses websocket: downstream_out id=%s type=%d event=%s bytes=%d",
 				passthroughSessionID,
 				websocket.TextMessage,
 				websocketPayloadEventType(errorPayload),
-				websocketPayloadPreview(errorPayload),
+				len(errorPayload),
 			)
 			if errWrite != nil {
 				log.Warnf(
@@ -1112,11 +1116,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			markAPIResponseTimestamp(c)
 			errorPayload, errWrite := writeResponsesWebsocketError(writer, wsTimelineLog, errMsg)
 			log.Infof(
-				"responses websocket: downstream_out id=%s type=%d event=%s payload=%s",
+				"responses websocket: downstream_out id=%s type=%d event=%s bytes=%d",
 				passthroughSessionID,
 				websocket.TextMessage,
 				websocketPayloadEventType(errorPayload),
-				websocketPayloadPreview(errorPayload),
+				len(errorPayload),
 			)
 			if errWrite != nil {
 				log.Warnf(
