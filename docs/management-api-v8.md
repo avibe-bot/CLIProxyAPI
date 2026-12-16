@@ -199,16 +199,6 @@ retain the corresponding business operation's fields.
 | `/plugins/store/<id>/install` | POST | Install or update a plugin. |
 | `/plugins/<id>/quota` | GET, POST, DELETE | Read, fetch, or reset plugin quota. |
 
-## Credential model aliases
-
-`POST /credentials` and `PATCH /credentials/fields` accept `model_aliases` as an
-array of objects or `null`. The canonical field takes precedence over the legacy
-`model-aliases` spelling. For example, `[{"name":"upstream","alias":"public","force-mapping":true}]`
-routes `public` to `upstream`. Use JSON booleans for `fork`, `force-mapping` and
-`openapi`. Invalid types and nested alias patches are rejected before saving
-the credential. Patching the field with `[]` or `null` clears the override.
-Aliases in `models`, plugin defaults and global rules can still apply.
-
 ### Credential-scoped family metadata
 
 `GET /v8/management/credentials/models?name=...` may add Gemini family metadata for an Antigravity credential. The v0 compatibility route is unchanged: it returns only `models`, without consulting the family catalog. In both versions `models` remains the ordered list of registered route IDs. Nothing in this projection registers a new route. Read `model_family_status` before interpreting optional metadata:
@@ -224,6 +214,17 @@ Each `model_families` entry has `id` and ordered `members` of the form `{"id":"l
 Family IDs use the **same route address convention as the member rows**: for that example `family_id` is `local/gemini-demo`. When both addressed and unaddressed copies are registered, each spelling has its own matching family entry. Avibe can validate links by exact ID first, then remove only this credential's local prefix from both sides. Do not combine credentials or generations, strip arbitrary path components, or identify families by suffix. Aliases, independent models and collisions with a real listed name retain their own exact identity.
 
 A family ID is a selection key, not a callable model. Send the selected offered member ID plus its effort. Without a declared default or independently registered exact route, do not guess what to send for a new no-effort selection. Previously saved concrete selections remain valid as before. Treat malformed or inconsistent envelopes as unavailable, not as proof of an empty family list. For qualification, retain the first candidate observation (including status) separately from subsequent discovery snapshots.
+
+
+## Credential model aliases
+
+`POST /credentials` and `PATCH /credentials/fields` accept `model_aliases` as an
+array of objects or `null`. The canonical field takes precedence over the legacy
+`model-aliases` spelling. For example, `[{"name":"upstream","alias":"public","force-mapping":true}]`
+routes `public` to `upstream`. Use JSON booleans for `fork`, `force-mapping` and
+`openapi`. Invalid types and nested alias patches are rejected before saving
+the credential. Patching the field with `[]` or `null` clears the override.
+Aliases in `models`, plugin defaults and global rules can still apply.
 
 ## OAuth
 
