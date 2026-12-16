@@ -197,7 +197,7 @@ func TestCredentialModelFamilies(t *testing.T) {
 		if res.Get("model_family_status").Str != "unavailable" {
 			t.Fatal(res.Raw)
 		}
-		want := map[string]string{"local/gemini-demo-sonar": tc.sonar, "local/gemini-demo-high": tc.high, "local/gemini-other-low": "unknown"}
+		want := map[string]string{"local/gemini-demo-sonar": tc.sonar, "local/gemini-demo-high": tc.high, "local/gemini-other-low": "unknown", "local/renamed-base": "unknown"}
 		for _, row := range res.Get("models").Array() {
 			id := row.Get("id").Str
 			if row.Get("selectable").Str != want[id] {
@@ -214,7 +214,7 @@ func TestCredentialModelFamilies(t *testing.T) {
 	publish(strings.Replace(pickerOnly, `["gemini-demo-sonar"]`, `[]`, 1), 6)
 	for _, row := range listing(a.ID).Get("models").Array() {
 		want := "no"
-		if row.Get("id").Str == "local/gemini-other-low" {
+		if row.Get("id").Str == "local/gemini-other-low" || row.Get("id").Str == "local/renamed-base" {
 			want = "unknown"
 		}
 		if row.Get("selectable").Str != want {
