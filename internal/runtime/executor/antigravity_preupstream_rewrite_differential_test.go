@@ -338,11 +338,11 @@ func TestSanitizeAntigravityRequestSchemasMatchesLegacy(t *testing.T) {
 	}{
 		{
 			useAntigravitySchema: false,
-			want:                 `{"request":{"tools":[{"functionDeclarations":[{"name":"t","parameters":{"type":"object"}}]}]}}`,
+			want:                 `{"request":{"tools":[{"functionDeclarations":[{"name":"t","parameters":{"type":"OBJECT"}}]}]}}`,
 		},
 		{
 			useAntigravitySchema: true,
-			want:                 `{"request":{"tools":[{"functionDeclarations":[{"name":"t","parameters":{"type":"object","properties":{"reason":{"type":"string","description":"Brief explanation of why you are calling this tool"}},"required":["reason"]}}]}]}}`,
+			want:                 `{"request":{"tools":[{"functionDeclarations":[{"name":"t","parameters":{"type":"OBJECT","properties":{"reason":{"type":"STRING","description":"Brief explanation of why you are calling this tool"}},"required":["reason"]}}]}]}}`,
 		},
 	} {
 		if got := sanitizeAntigravityRequestSchemas(collisionFixture, tc.useAntigravitySchema); got != tc.want {
