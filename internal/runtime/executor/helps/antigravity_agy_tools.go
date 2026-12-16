@@ -122,12 +122,24 @@ func AntigravityAGYToolProfileFromDoc(doc *ojson.Doc, opts AntigravityAGYToolPro
 }
 
 // ApplyAntigravityAGYBuiltinToolsDoc replaces request.tools with the captured
-// built-ins while preserving native non-function entries.
+// built-ins while preserving native non-function entries. A request that
+// declares only native tools (no function declarations) keeps them alone:
+// Antigravity refuses built-in tools mixed with function declarations, so
+// adding built-in functions to a search-only request would break it.
 func ApplyAntigravityAGYBuiltinToolsDoc(doc *ojson.Doc, includeAll bool) bool {
 	if doc == nil {
 		return false
 	}
 	preservedTools := antigravityAGYPreservedTools(doc)
+	if len(preservedTools) > 0 && !antigravityAGYHasFunctionDeclarations(doc) {
+		array := ojson.NewDocString(`{"tools":[]}`)
+		for i, tool := range preservedTools {
+			if errSet := array.SetRawBytes("tools."+strconv.Itoa(i), []byte(tool)); errSet != nil {
+				return false
+			}
+		}
+		return doc.SetRawBytes("request.tools", []byte(array.Get("tools").Raw)) == nil
+	}
 	builtins, ok := antigravityAGYBuiltinTools(includeAll)
 	if !ok {
 		return false
@@ -146,6 +158,30 @@ func ApplyAntigravityAGYBuiltinToolsDoc(doc *ojson.Doc, includeAll bool) bool {
 		}
 	}
 	return doc.SetRawBytes("request.tools", []byte(array.Get("tools").Raw)) == nil
+}
+
+// antigravityAGYHasFunctionDeclarations reports whether any tool entry carries
+// downstream function declarations.
+func antigravityAGYHasFunctionDeclarations(doc *ojson.Doc) bool {
+	tools := doc.Get("request.tools")
+	if !tools.IsArray() {
+		tools = doc.Get("tools")
+	}
+	if !tools.IsArray() {
+		return false
+	}
+	hasFunctions := false
+	tools.ForEach(func(_, tool ojson.Result) bool {
+		if !tool.IsObject() {
+			return true
+		}
+		if tool.Get("functionDeclarations").Exists() || tool.Get("function_declarations").Exists() {
+			hasFunctions = true
+			return false
+		}
+		return true
+	})
+	return hasFunctions
 }
 
 func antigravityAGYAllowedFunctionNames(doc *ojson.Doc) ([]string, string) {

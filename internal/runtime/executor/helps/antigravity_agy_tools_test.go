@@ -115,6 +115,18 @@ func TestAntigravityAGYToolProfilePreservesNativeTools(t *testing.T) {
 	}
 }
 
+func TestAntigravityAGYToolProfileKeepsSearchOnlyNativeToolsAlone(t *testing.T) {
+	doc := ojson.NewDocString(`{"request":{"tools":[{"googleSearch":{}}]}}`)
+	ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{IncludeBuiltins: true, ServerName: "tools", CatalogMode: "compact"})
+	tools := doc.Get("request.tools")
+	if len(tools.Array()) != 1 || !tools.Get("0.googleSearch").Exists() {
+		t.Fatalf("a search-only request must keep only googleSearch: %s", tools.Raw)
+	}
+	if strings.Contains(tools.Raw, "functionDeclarations") {
+		t.Fatalf("built-in functions must not be added beside googleSearch: %s", tools.Raw)
+	}
+}
+
 func TestAntigravityAGYToolProfilePreservesMixedNativeKeys(t *testing.T) {
 	doc := ojson.NewDocString(`{"request":{"tools":[{"googleSearch":{},"functionDeclarations":[{"name":"read","description":"Read.","parameters":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}}]}]}}`)
 	ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
