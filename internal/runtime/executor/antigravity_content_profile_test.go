@@ -269,3 +269,27 @@ func TestAntigravityContentProfileRewritesContents(t *testing.T) {
 		t.Fatalf("tail user text was not wrapped: %q", got)
 	}
 }
+
+func TestAntigravityAGYSearchOnlyRequestKeepsGoogleSearchWithoutBuiltins(t *testing.T) {
+	auth := &cliproxyauth.Auth{ID: t.Name(), RegistrationEpoch: 1, Provider: "antigravity", Metadata: map[string]any{"project_id": "project-1"}}
+	cfg := &config.Config{Antigravity: config.AntigravityConfig{
+		ClientProfile: "cli", ContentProfile: "agy", AGYBuiltinTools: "client", AGYToolCatalog: "compact",
+	}}
+	payload := []byte(`{
+		"request": {
+			"systemInstruction": {"role": "user", "parts": [{"text": "You are a search executor."}]},
+			"contents": [{"role": "user", "parts": [{"text": "today BTC price"}]}],
+			"tools": [{"googleSearch": {}}]
+		}
+	}`)
+	_, body, errBuild := (&AntigravityExecutor{cfg: cfg}).buildRequestDoc(context.Background(), auth, "token", "gemini-4-neon-high", ojson.NewDoc(payload), false, "", "https://example.com")
+	if errBuild != nil {
+		t.Fatal(errBuild)
+	}
+	if got := string(ojson.GetBytes(body, "request.tools").Raw); got != `[{"googleSearch":{}}]` {
+		t.Fatalf("search-only tools = %s, want only googleSearch", got)
+	}
+	if ojson.GetBytes(body, "request.toolConfig").Exists() || ojson.GetBytes(body, "request.tool_config").Exists() {
+		t.Fatalf("search-only request must not add toolConfig: %s", body)
+	}
+}

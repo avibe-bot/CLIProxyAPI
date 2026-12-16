@@ -127,6 +127,68 @@ func TestAntigravityAGYToolProfileKeepsSearchOnlyNativeToolsAlone(t *testing.T) 
 	}
 }
 
+func TestAntigravityAGYBuiltinToolsWithFunctionsKeepLegacyInjection(t *testing.T) {
+	cases := []struct {
+		name        string
+		payload     string
+		includeAll  bool
+		wantTools   int
+		wantNatives bool
+	}{
+		{
+			name:       "functions-only-client",
+			payload:    `{"request":{"tools":[{"functionDeclarations":[{"name":"read"}]}]}}`,
+			includeAll: true, wantTools: 1,
+		},
+		{
+			name:       "functions-only-omit",
+			payload:    `{"request":{"tools":[{"functionDeclarations":[{"name":"read"}]}]}}`,
+			includeAll: false, wantTools: 1,
+		},
+		{
+			name:       "functions-and-google-search",
+			payload:    `{"request":{"tools":[{"googleSearch":{}},{"functionDeclarations":[{"name":"read"}]}]}}`,
+			includeAll: true, wantTools: 2, wantNatives: true,
+		},
+		{
+			name:       "empty-function-declarations-still-function",
+			payload:    `{"request":{"tools":[{"googleSearch":{}},{"functionDeclarations":[]}]}}`,
+			includeAll: true, wantTools: 2, wantNatives: true,
+		},
+		{
+			name:       "snake-case-function-declarations",
+			payload:    `{"request":{"tools":[{"googleSearch":{}},{"function_declarations":[{"name":"read"}]}]}}`,
+			includeAll: true, wantTools: 2, wantNatives: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := ojson.NewDocString(tc.payload)
+			if !ApplyAntigravityAGYBuiltinToolsDoc(doc, tc.includeAll) {
+				t.Fatal("ApplyAntigravityAGYBuiltinToolsDoc returned false")
+			}
+			tools := doc.Get("request.tools")
+			if len(tools.Array()) != tc.wantTools {
+				t.Fatalf("tools = %s, want %d entries", tools.Raw, tc.wantTools)
+			}
+			decls := tools.Get("0.functionDeclarations")
+			if !decls.IsArray() || len(decls.Array()) == 0 {
+				t.Fatalf("built-in function declarations were not injected: %s", tools.Raw)
+			}
+			if tc.includeAll {
+				if len(decls.Array()) != 4 || decls.Get("0.name").String() != "call_mcp_tool" {
+					t.Fatalf("client built-ins changed: %s", tools.Raw)
+				}
+			} else if len(decls.Array()) != 1 || decls.Get("0.name").String() != "call_mcp_tool" {
+				t.Fatalf("omit built-in changed: %s", tools.Raw)
+			}
+			if tc.wantNatives && !tools.Get("1.googleSearch").Exists() {
+				t.Fatalf("native googleSearch was dropped: %s", tools.Raw)
+			}
+		})
+	}
+}
+
 func TestAntigravityAGYToolProfilePreservesMixedNativeKeys(t *testing.T) {
 	doc := ojson.NewDocString(`{"request":{"tools":[{"googleSearch":{},"functionDeclarations":[{"name":"read","description":"Read.","parameters":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}}]}]}}`)
 	ApplyAntigravityAGYToolProfileDoc(doc, AntigravityAGYToolProfileOptions{ServerName: "tools", CatalogMode: "compact"})
