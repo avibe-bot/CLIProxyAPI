@@ -344,6 +344,10 @@ func antigravityWebSearchCapabilityModelID(m *registry.ModelInfo) string {
 // resolved for it applies (for example a bare family route restored from
 // persisted hints selecting a search-capable variant).
 func antigravityWebSearchSelectionSupportsSearch(models []*registry.ModelInfo, selected cliproxyauth.AntigravityModelSelection) bool {
+	// An explicit credential-catalog veto wins over a published registry record.
+	if selected.WebSearchExplicit && !selected.WebSearch {
+		return false
+	}
 	selectedID := strings.TrimSpace(thinking.ParseSuffix(strings.TrimSpace(selected.ID)).ModelName)
 	if selectedID == "" {
 		return false
