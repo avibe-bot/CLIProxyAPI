@@ -301,9 +301,11 @@ func antigravityWebSearchExecutionModelForCredential(ctx context.Context, cfg *c
 		return helps.AntigravityRequestModel{}, false
 	}
 	if envelopeCandidate > 0 {
-		candidate := candidates[envelopeCandidate]
-		copy(candidates[1:envelopeCandidate+1], candidates[:envelopeCandidate])
-		candidates[0] = candidate
+		ordered := make([]string, 0, len(candidates))
+		ordered = append(ordered, candidates[envelopeCandidate])
+		ordered = append(ordered, candidates[:envelopeCandidate]...)
+		ordered = append(ordered, candidates[envelopeCandidate+1:]...)
+		candidates = ordered
 	}
 	// Thinking-variant or reroute selection can move a search-capable entry to
 	// a sibling that does not support web search; keep the final execution
