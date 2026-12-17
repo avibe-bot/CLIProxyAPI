@@ -286,8 +286,11 @@ func TestAntigravityAGYSearchOnlyRequestKeepsGoogleSearchWithoutBuiltins(t *test
 	if errBuild != nil {
 		t.Fatal(errBuild)
 	}
-	if got := string(ojson.GetBytes(body, "request.tools").Raw); got != `[{"googleSearch":{}}]` {
-		t.Fatalf("search-only tools = %s, want only googleSearch", got)
+	if got := string(ojson.GetBytes(body, "request.tools").Raw); got != `[{"googleSearch":{"enhancedContent":{"imageSearch":{"maxResultCount":5}}}}]` {
+		t.Fatalf("search-only tools = %s, want official googleSearch enhancedContent", got)
+	}
+	if got := ojson.GetBytes(body, "requestType").String(); got != "web_search" {
+		t.Fatalf("requestType = %q, want web_search", got)
 	}
 	if ojson.GetBytes(body, "request.toolConfig").Exists() || ojson.GetBytes(body, "request.tool_config").Exists() {
 		t.Fatalf("search-only request must not add toolConfig: %s", body)

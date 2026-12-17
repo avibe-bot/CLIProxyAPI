@@ -236,6 +236,13 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 		if errTranslate != nil {
 			return errTranslate
 		}
+		if from == sdktranslator.FormatGemini {
+			if searchDoc, ok := applyAntigravityOfficialWebSearchRequest(ojson.NewDoc(prepared.translated)); ok {
+				searchPayload := searchDoc.Bytes()
+				prepared.translated = searchPayload
+				prepared.originalTranslated = append([]byte(nil), searchPayload...)
+			}
+		}
 		return resolveWebSearchExecutionModel(credential)
 	}
 	// A translation refusal must precede token refresh and any upstream request.
@@ -916,6 +923,9 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 	// rather than overwritten by freshly generated defaults.
 	helps.CanonicalizeAntigravitySessionIDDoc(doc)
 	helps.CanonicalizeAntigravityLabelsDoc(doc)
+	if searchDoc, ok := applyAntigravityOfficialWebSearchRequest(doc); ok {
+		doc = searchDoc
+	}
 	cliClientProfile := antigravityCLIProfileActive(auth, e.cfg)
 	isAgent := geminiToAntigravityDocForAuthWithClientProfile(doc, selection, projectID, auth, reqOpts.preserveSafetySettings, reqOpts.crossAccountFailover, e.cfg != nil && e.cfg.Antigravity.StrictHubEnvelope, cliClientProfile, antigravityContentProfileIsAGY(e.cfg), derivedSessionIDs...)
 	var (
