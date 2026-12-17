@@ -979,8 +979,11 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 	// contents, and systemInstruction; avoid re-synthesizing them.
 	if !isContinuationReq {
 		// A matched variant limits output using the same catalog as its ID and enum.
+		// A web_search request keeps the official shape, whose generationConfig has only candidateCount.
 		if selection.MaxOutputTokens > 0 {
-			helps.CapAntigravityMaxOutputTokensDoc(doc, selection.MaxOutputTokens, isClaudeModel)
+			if strings.TrimSpace(doc.Get("requestType").String()) != "web_search" {
+				helps.CapAntigravityMaxOutputTokensDoc(doc, selection.MaxOutputTokens, isClaudeModel)
+			}
 		} else if maxOut, ok := antigravityRequestedMaxOutputTokensDoc(doc); ok {
 			modelInfo := registry.LookupModelInfo(modelName, "antigravity")
 			if modelInfo == nil && lowerModel != modelName {

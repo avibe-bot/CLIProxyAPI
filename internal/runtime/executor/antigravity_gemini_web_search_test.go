@@ -27,6 +27,11 @@ func agyWebSearchConfig() *config.Config {
 
 func buildAntigravityGeminiFinalBody(t *testing.T, cfg *config.Config, model string, payload []byte) map[string]any {
 	t.Helper()
+	return buildAntigravityGeminiFinalBodyWithMaxOutput(t, cfg, model, payload, 0)
+}
+
+func buildAntigravityGeminiFinalBodyWithMaxOutput(t *testing.T, cfg *config.Config, model string, payload []byte, maxOutput int) map[string]any {
+	t.Helper()
 	env := sdktranslator.RequestEnvelope{Format: sdktranslator.FormatGemini, Model: model, Body: payload}
 	out := helps.TranslateRequestEnvelopeWithCodexMultiAgentV2(context.Background(), http.Header{}, cfg, sdktranslator.FormatGemini, sdktranslator.FormatAntigravity, env)
 	if out.Err != nil {
@@ -34,7 +39,7 @@ func buildAntigravityGeminiFinalBody(t *testing.T, cfg *config.Config, model str
 	}
 	auth := &cliproxyauth.Auth{ID: "auth1", Metadata: map[string]any{"project_id": "project-redacted"}}
 	exec := &AntigravityExecutor{cfg: cfg}
-	sel := cliproxyauth.AntigravityModelSelection{ID: model}
+	sel := cliproxyauth.AntigravityModelSelection{ID: model, MaxOutputTokens: maxOutput}
 	ctx := context.WithValue(context.Background(), antigravityRequestOptionsContextKey{}, antigravityRequestOptions{})
 	built, err := exec.buildRequestForModelDocRouted(ctx, auth, "token", sel, ojson.NewDoc(out.Body), false, "", "https://example.com", false)
 	if err != nil {
@@ -114,4 +119,18 @@ func TestAntigravityGeminiRequestWithFunctionDeclarationsKeepsAGYProfile(t *test
 func jsonString(value string) string {
 	raw, _ := json.Marshal(value)
 	return string(raw)
+}
+
+func TestAntigravityGeminiPureGoogleSearchOfficialShapeWithVariantOutputCap(t *testing.T) {
+	official := officialFixtureBody(t)
+	query := official["request"].(map[string]any)["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
+	payload := []byte(`{"systemInstruction":{"parts":[{"text":"custom search prompt"}]},"contents":[{"role":"user","parts":[{"text":` + jsonString(query) + `}]}],"tools":[{"googleSearch":{}}],"generationConfig":{"maxOutputTokens":4096}}`)
+
+	got := buildAntigravityGeminiFinalBodyWithMaxOutput(t, agyWebSearchConfig(), "gemini-3.5-flash-lite", payload, 4096)
+
+	if !reflect.DeepEqual(got, official) {
+		gotJSON, _ := json.MarshalIndent(got, "", "  ")
+		wantJSON, _ := json.MarshalIndent(official, "", "  ")
+		t.Fatalf("variant max-output cap changed official search request\nGOT:\n%s\nWANT:\n%s", gotJSON, wantJSON)
+	}
 }
