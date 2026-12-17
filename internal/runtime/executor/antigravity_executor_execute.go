@@ -314,6 +314,9 @@ func (e *AntigravityExecutor) Execute(ctx context.Context, auth *cliproxyauth.Au
 
 	isNativePassthrough := helps.IsAntigravityNativeContinuationPassthrough(responseFormat)
 	reqCtx := withAntigravityRequestOptions(ctx, opts, req)
+	if prepared.officialGeminiWebSearch {
+		reqCtx = withAntigravityOfficialGeminiWebSearch(reqCtx, true)
+	}
 	built, errReq := e.buildRequestForModelDocRouted(reqCtx, auth, prepared.token, selection.AntigravityModelSelection, doc, false, opts.Alt, baseURL, !isNativePassthrough, helps.AntigravitySessionIDForAuth(antigravityAuthID(auth), opts.Metadata, req.Metadata))
 	if errReq != nil {
 		err = errReq
@@ -1061,6 +1064,9 @@ func (e *AntigravityExecutor) executeClaudeNonStream(ctx context.Context, auth *
 	}
 	isNativePassthrough := helps.IsAntigravityNativeContinuationPassthrough(responseFormat)
 	reqCtx := withAntigravityRequestOptions(ctx, opts, req)
+	if prepared.officialGeminiWebSearch {
+		reqCtx = withAntigravityOfficialGeminiWebSearch(reqCtx, true)
+	}
 	built, errReq := e.buildRequestForModelDocRouted(reqCtx, auth, prepared.token, selection.AntigravityModelSelection, doc, true, opts.Alt, baseURL, !isNativePassthrough, helps.AntigravitySessionIDForAuth(antigravityAuthID(auth), opts.Metadata, req.Metadata))
 	if errReq != nil {
 		err = errReq

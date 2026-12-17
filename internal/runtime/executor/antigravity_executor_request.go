@@ -40,6 +40,24 @@ type antigravityRequestOptions struct {
 	nativeSafetyCategories bool
 	crossAccountFailover   bool
 	isNativeContinuation   bool
+	sourceFormat           sdktranslator.Format
+}
+
+type antigravityOfficialGeminiWebSearchKey struct{}
+
+func withAntigravityOfficialGeminiWebSearch(ctx context.Context, value bool) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, antigravityOfficialGeminiWebSearchKey{}, value)
+}
+
+func antigravityOfficialGeminiWebSearchFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	value, _ := ctx.Value(antigravityOfficialGeminiWebSearchKey{}).(bool)
+	return value
 }
 
 func withAntigravityRequestOptions(ctx context.Context, opts cliproxyexecutor.Options, req cliproxyexecutor.Request) context.Context {
@@ -63,6 +81,7 @@ func withAntigravityRequestOptions(ctx context.Context, opts cliproxyexecutor.Op
 		nativeSafetyCategories: opts.SourceFormat == sdktranslator.FormatAntigravity && opts.AntigravityNativeSafetyEnums,
 		crossAccountFailover:   isAntigravityCrossAccountFailover(opts, req),
 		isNativeContinuation:   isNativeContinuation,
+		sourceFormat:           opts.SourceFormat,
 	})
 }
 
@@ -115,13 +134,14 @@ func antigravityPayloadHasUsageMetadata(raw []byte) bool {
 }
 
 type antigravityPreparedRequest struct {
-	model              helps.AntigravityRequestModel
-	auth               *cliproxyauth.Auth
-	token              string
-	originalPayload    []byte
-	originalTranslated []byte
-	translated         []byte
-	cooldownRejected   bool
+	model                   helps.AntigravityRequestModel
+	auth                    *cliproxyauth.Auth
+	token                   string
+	originalPayload         []byte
+	originalTranslated      []byte
+	translated              []byte
+	cooldownRejected        bool
+	officialGeminiWebSearch bool
 }
 
 func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, baseModel string, stream, countTokens bool) (antigravityPreparedRequest, error) {
@@ -236,11 +256,14 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 		if errTranslate != nil {
 			return errTranslate
 		}
-		if from == sdktranslator.FormatGemini {
+		prepared.officialGeminiWebSearch = false
+		if from == sdktranslator.FormatGemini && !antigravityGeminiSourceHasSafetySettings(original) &&
+			antigravityGeminiModelSearchCapable(credential, model.ID) {
 			if searchDoc, ok := applyAntigravityOfficialWebSearchRequest(ojson.NewDoc(prepared.translated)); ok {
 				searchPayload := searchDoc.Bytes()
 				prepared.translated = searchPayload
 				prepared.originalTranslated = append([]byte(nil), searchPayload...)
+				prepared.officialGeminiWebSearch = true
 			}
 		}
 		return resolveWebSearchExecutionModel(credential)
@@ -923,8 +946,13 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 	// rather than overwritten by freshly generated defaults.
 	helps.CanonicalizeAntigravitySessionIDDoc(doc)
 	helps.CanonicalizeAntigravityLabelsDoc(doc)
-	if searchDoc, ok := applyAntigravityOfficialWebSearchRequest(doc); ok {
-		doc = searchDoc
+	officialGeminiWebSearch := antigravityOfficialGeminiWebSearchFromContext(ctx)
+	if !officialGeminiWebSearch && reqOpts.sourceFormat == sdktranslator.FormatGemini && !reqOpts.preserveSafetySettings &&
+		antigravityGeminiModelSearchCapable(auth, modelName) {
+		if searchDoc, ok := applyAntigravityOfficialWebSearchRequest(doc); ok {
+			doc = searchDoc
+			officialGeminiWebSearch = true
+		}
 	}
 	cliClientProfile := antigravityCLIProfileActive(auth, e.cfg)
 	isAgent := geminiToAntigravityDocForAuthWithClientProfile(doc, selection, projectID, auth, reqOpts.preserveSafetySettings, reqOpts.crossAccountFailover, e.cfg != nil && e.cfg.Antigravity.StrictHubEnvelope, cliClientProfile, antigravityContentProfileIsAGY(e.cfg), derivedSessionIDs...)
@@ -981,7 +1009,7 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 		// A matched variant limits output using the same catalog as its ID and enum.
 		// A web_search request keeps the official shape, whose generationConfig has only candidateCount.
 		if selection.MaxOutputTokens > 0 {
-			if strings.TrimSpace(doc.Get("requestType").String()) != "web_search" {
+			if !officialGeminiWebSearch {
 				helps.CapAntigravityMaxOutputTokensDoc(doc, selection.MaxOutputTokens, isClaudeModel)
 			}
 		} else if maxOut, ok := antigravityRequestedMaxOutputTokensDoc(doc); ok {
