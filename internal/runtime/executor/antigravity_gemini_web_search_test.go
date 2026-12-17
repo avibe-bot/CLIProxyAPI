@@ -32,7 +32,7 @@ func buildAntigravityGeminiFinalBody(t *testing.T, cfg *config.Config, model str
 	if out.Err != nil {
 		t.Fatalf("translate: %v", out.Err)
 	}
-	auth := &cliproxyauth.Auth{ID: "auth1", Metadata: map[string]any{"project_id": "aicode-consumers"}}
+	auth := &cliproxyauth.Auth{ID: "auth1", Metadata: map[string]any{"project_id": "project-redacted"}}
 	exec := &AntigravityExecutor{cfg: cfg}
 	sel := cliproxyauth.AntigravityModelSelection{ID: model}
 	ctx := context.WithValue(context.Background(), antigravityRequestOptionsContextKey{}, antigravityRequestOptions{})
