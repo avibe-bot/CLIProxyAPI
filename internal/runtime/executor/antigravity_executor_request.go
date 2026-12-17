@@ -40,7 +40,6 @@ type antigravityRequestOptions struct {
 	nativeSafetyCategories bool
 	crossAccountFailover   bool
 	isNativeContinuation   bool
-	sourceFormat           sdktranslator.Format
 }
 
 type antigravityOfficialGeminiWebSearchKey struct{}
@@ -81,7 +80,6 @@ func withAntigravityRequestOptions(ctx context.Context, opts cliproxyexecutor.Op
 		nativeSafetyCategories: opts.SourceFormat == sdktranslator.FormatAntigravity && opts.AntigravityNativeSafetyEnums,
 		crossAccountFailover:   isAntigravityCrossAccountFailover(opts, req),
 		isNativeContinuation:   isNativeContinuation,
-		sourceFormat:           opts.SourceFormat,
 	})
 }
 
@@ -257,10 +255,9 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 			return errTranslate
 		}
 		prepared.officialGeminiWebSearch = false
-		if from == sdktranslator.FormatGemini && !antigravityGeminiSourceHasSafetySettings(original) &&
-			antigravityGeminiModelSearchCapable(credential, model.ID) {
-			if searchDoc, ok := applyAntigravityOfficialWebSearchRequest(ojson.NewDoc(prepared.translated)); ok {
-				searchPayload := searchDoc.Bytes()
+		if from == sdktranslator.FormatGemini && antigravityGeminiModelSearchCapable(credential, model.ID) {
+			if query, ok := antigravityGeminiHostedExecutorSearchQuery(source); ok {
+				searchPayload := buildAntigravityOfficialWebSearchRequest(model.ID, query)
 				prepared.translated = searchPayload
 				prepared.originalTranslated = append([]byte(nil), searchPayload...)
 				prepared.officialGeminiWebSearch = true
@@ -947,13 +944,6 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 	helps.CanonicalizeAntigravitySessionIDDoc(doc)
 	helps.CanonicalizeAntigravityLabelsDoc(doc)
 	officialGeminiWebSearch := antigravityOfficialGeminiWebSearchFromContext(ctx)
-	if !officialGeminiWebSearch && reqOpts.sourceFormat == sdktranslator.FormatGemini && !reqOpts.preserveSafetySettings &&
-		antigravityGeminiModelSearchCapable(auth, modelName) {
-		if searchDoc, ok := applyAntigravityOfficialWebSearchRequest(doc); ok {
-			doc = searchDoc
-			officialGeminiWebSearch = true
-		}
-	}
 	cliClientProfile := antigravityCLIProfileActive(auth, e.cfg)
 	isAgent := geminiToAntigravityDocForAuthWithClientProfile(doc, selection, projectID, auth, reqOpts.preserveSafetySettings, reqOpts.crossAccountFailover, e.cfg != nil && e.cfg.Antigravity.StrictHubEnvelope, cliClientProfile, antigravityContentProfileIsAGY(e.cfg), derivedSessionIDs...)
 	var (

@@ -3,23 +3,32 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
-const antigravityOfficialWebSearchFixture = "helps/fixtures/antigravity_web_search_request_1_5_32.json"
+const (
+	antigravityOfficialWebSearchFixture = "helps/fixtures/antigravity_web_search_request_1_5_32.json"
+	antigravityHostedSearchFixture      = "helps/fixtures/antigravity_hosted_executor_search_request.json"
+)
+
+var agySearchAuthSeq atomic.Uint64
 
 func agyWebSearchConfig() *config.Config {
 	return &config.Config{Antigravity: config.AntigravityConfig{
@@ -27,46 +36,62 @@ func agyWebSearchConfig() *config.Config {
 	}}
 }
 
-func buildAntigravityGeminiFinalBody(t *testing.T, cfg *config.Config, model string, payload []byte) map[string]any {
+func captureAntigravityExecute(t *testing.T, cfg *config.Config, model string, payload []byte, stream bool, models []*registry.ModelInfo) map[string]any {
 	t.Helper()
-	return buildAntigravityGeminiFinalBodyWithMaxOutput(t, cfg, model, payload, 0)
-}
-
-func buildAntigravityGeminiFinalBodyWithMaxOutput(t *testing.T, cfg *config.Config, model string, payload []byte, maxOutput int) map[string]any {
-	t.Helper()
-	return buildAntigravityGeminiFinalBodyWithSource(t, cfg, model, payload, payload, maxOutput)
-}
-
-func buildAntigravityGeminiFinalBodyWithSource(t *testing.T, cfg *config.Config, model string, payload, original []byte, maxOutput int) map[string]any {
-	t.Helper()
-	env := sdktranslator.RequestEnvelope{Format: sdktranslator.FormatGemini, Model: model, Body: payload}
-	out := helps.TranslateRequestEnvelopeWithCodexMultiAgentV2(context.Background(), http.Header{}, cfg, sdktranslator.FormatGemini, sdktranslator.FormatAntigravity, env)
-	if out.Err != nil {
-		t.Fatalf("translate: %v", out.Err)
+	var mu sync.Mutex
+	var captured []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		captured = raw
+		mu.Unlock()
+		if stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}],"modelVersion":"`+model+`","responseId":"resp-test"}}`+"\n\n"+
+				`data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2},"modelVersion":"`+model+`","responseId":"resp-test"}}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"modelVersion":"`+model+`","responseId":"resp-test"}}`)
+	}))
+	defer server.Close()
+	authID := fmt.Sprintf("auth-official-search-%d", agySearchAuthSeq.Add(1))
+	if models == nil {
+		models = []*registry.ModelInfo{{ID: "gemini-3.5-flash-lite", SupportsWebSearch: true}, {ID: "gemini-4-neon-high"}}
 	}
-	const authID = "auth-official-search"
 	reg := registry.GetGlobalRegistry()
-	reg.RegisterClient(authID, "antigravity", []*registry.ModelInfo{
-		{ID: "gemini-3.5-flash-lite", SupportsWebSearch: true},
-		{ID: "gemini-4-neon-high"},
-	})
+	reg.RegisterClient(authID, "antigravity", models)
 	t.Cleanup(func() { reg.UnregisterClient(authID) })
-	auth := &cliproxyauth.Auth{ID: authID, Provider: "antigravity", Metadata: map[string]any{"project_id": "project-redacted"}}
-	exec := &AntigravityExecutor{cfg: cfg}
-	sel := cliproxyauth.AntigravityModelSelection{ID: model, MaxOutputTokens: maxOutput}
-	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatGemini, OriginalRequest: original}
-	ctx := withAntigravityRequestOptions(context.Background(), opts, cliproxyexecutor.Request{Model: model, Payload: payload})
-	built, err := exec.buildRequestForModelDocRouted(ctx, auth, "token", sel, ojson.NewDoc(out.Body), false, "", "https://example.com", false)
-	if err != nil {
-		t.Fatalf("build request: %v", err)
+	auth := &cliproxyauth.Auth{ID: authID, Provider: "antigravity", Metadata: map[string]any{
+		"access_token": "token-test",
+		"expired":      time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+		"project_id":   "project-redacted",
+	}, Attributes: map[string]string{"base_url": server.URL}}
+	exec := NewAntigravityExecutor(cfg)
+	req := cliproxyexecutor.Request{Model: model, Payload: payload}
+	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatGemini, ResponseFormat: sdktranslator.FormatGemini, Stream: stream}
+	if stream {
+		result, err := exec.ExecuteStream(context.Background(), auth, req, opts)
+		if err != nil {
+			t.Fatalf("ExecuteStream: %v", err)
+		}
+		for chunk := range result.Chunks {
+			if chunk.Err != nil {
+				t.Fatalf("ExecuteStream chunk: %v", chunk.Err)
+			}
+		}
+	} else if _, err := exec.Execute(context.Background(), auth, req, opts); err != nil {
+		t.Fatalf("Execute: %v", err)
 	}
-	raw, err := io.ReadAll(built.httpReq.Body)
-	if err != nil {
-		t.Fatalf("read body: %v", err)
+	mu.Lock()
+	raw := append([]byte(nil), captured...)
+	mu.Unlock()
+	if len(raw) == 0 {
+		t.Fatal("no upstream request captured")
 	}
 	var body map[string]any
 	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("unmarshal final body: %v body=%s", err, string(raw))
+		t.Fatalf("unmarshal captured: %v body=%s", err, string(raw))
 	}
 	return body
 }
@@ -84,18 +109,41 @@ func officialFixtureBody(t *testing.T) map[string]any {
 	return body
 }
 
-func TestAntigravityGeminiPureGoogleSearchMatchesOfficialWebSearchRequest(t *testing.T) {
+func fixtureBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", path, err)
+	}
+	return raw
+}
+
+func officialFixtureWithQuery(t *testing.T, query string) map[string]any {
+	t.Helper()
 	official := officialFixtureBody(t)
-	query := official["request"].(map[string]any)["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
-	// The Avibe executor's current hosted_executor payload: its own system prompt and maxOutputTokens.
-	payload := []byte(`{"systemInstruction":{"parts":[{"text":"You are a search executor. Search the web once for the user's query with Google Search."}]},"contents":[{"role":"user","parts":[{"text":` + jsonString(query) + `}]}],"tools":[{"googleSearch":{}}],"generationConfig":{"maxOutputTokens":4096}}`)
+	official["request"].(map[string]any)["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"] = query
+	return official
+}
 
-	got := buildAntigravityGeminiFinalBody(t, agyWebSearchConfig(), "gemini-3.5-flash-lite", payload)
+func assertOfficialBody(t *testing.T, got, want map[string]any) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("final request differs from official capture\nGOT:\n%s\nWANT:\n%s", mustJSON(got), mustJSON(want))
+	}
+}
 
-	if !reflect.DeepEqual(got, official) {
-		gotJSON, _ := json.MarshalIndent(got, "", "  ")
-		wantJSON, _ := json.MarshalIndent(official, "", "  ")
-		t.Fatalf("final Gemini search request differs from official capture\nGOT:\n%s\nWANT:\n%s", gotJSON, wantJSON)
+func TestAntigravityHostedExecutorBaselineSearchRequestMatchesOfficial(t *testing.T) {
+	hosted := fixtureBytes(t, antigravityHostedSearchFixture)
+	var hostedBody map[string]any
+	if err := json.Unmarshal(hosted, &hostedBody); err != nil {
+		t.Fatalf("unmarshal hosted fixture: %v", err)
+	}
+	query := hostedBody["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
+	for _, stream := range []bool{false, true} {
+		t.Run(map[bool]string{false: "Execute", true: "ExecuteStream"}[stream], func(t *testing.T) {
+			got := captureAntigravityExecute(t, agyWebSearchConfig(), "gemini-3.5-flash-lite", hosted, stream, nil)
+			assertOfficialBody(t, got, officialFixtureWithQuery(t, query))
+		})
 	}
 }
 
@@ -104,141 +152,144 @@ func TestAntigravityGeminiPureGoogleSearchOnlyQueryMayDiffer(t *testing.T) {
 	const query = "上海 实时天气 今天"
 	payload := []byte(`{"systemInstruction":{"parts":[{"text":"custom search prompt"}]},"contents":[{"role":"user","parts":[{"text":` + jsonString(query) + `}]}],"tools":[{"googleSearch":{}}],"generationConfig":{"maxOutputTokens":4096}}`)
 
-	got := buildAntigravityGeminiFinalBody(t, agyWebSearchConfig(), "gemini-3.5-flash-lite", payload)
+	got := captureAntigravityExecute(t, agyWebSearchConfig(), "gemini-3.5-flash-lite", payload, false, nil)
 	gotRequest := got["request"].(map[string]any)
 	gotQuery := gotRequest["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
 	if gotQuery != query {
 		t.Fatalf("query = %q, want %q", gotQuery, query)
 	}
-	officialRequest := official["request"].(map[string]any)
-	officialRequest["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"] = query
-	if !reflect.DeepEqual(got, official) {
-		gotJSON, _ := json.MarshalIndent(got, "", "  ")
-		wantJSON, _ := json.MarshalIndent(official, "", "  ")
-		t.Fatalf("final Gemini search request differs beyond query\nGOT:\n%s\nWANT:\n%s", gotJSON, wantJSON)
+	official["request"].(map[string]any)["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"] = query
+	assertOfficialBody(t, got, official)
+}
+
+func TestAntigravityHostedExecutorShapeVariantsStayLegacy(t *testing.T) {
+	base := fixtureBytes(t, antigravityHostedSearchFixture)
+	var baseMap map[string]any
+	if err := json.Unmarshal(base, &baseMap); err != nil {
+		t.Fatalf("unmarshal baseline: %v", err)
 	}
+	clone := func() map[string]any {
+		raw, _ := json.Marshal(baseMap)
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return out
+	}
+	cases := []struct {
+		name   string
+		body   []byte
+		stream bool
+	}{
+		{"history-then-thought-model-turn", []byte(`{"systemInstruction":{"parts":[{"text":"You are a search executor."}]},"contents":[{"role":"user","parts":[{"text":"EARLIER"}]},{"role":"model","parts":[{"text":"REPLY","thought":true}]}],"tools":[{"googleSearch":{}}],"generationConfig":{"maxOutputTokens":4096}}`), false},
+		{"history-then-thought-model-turn-stream", []byte(`{"systemInstruction":{"parts":[{"text":"You are a search executor."}]},"contents":[{"role":"user","parts":[{"text":"EARLIER"}]},{"role":"model","parts":[{"text":"REPLY","thought":true}]}],"tools":[{"googleSearch":{}}],"generationConfig":{"maxOutputTokens":4096}}`), true},
+		{"model-first", []byte(`{"systemInstruction":{"parts":[{"text":"You are a search executor."}]},"contents":[{"role":"model","parts":[{"text":"EARLIER"}]}],"tools":[{"googleSearch":{}}],"generationConfig":{"maxOutputTokens":4096}}`), false},
+		{"multi-part-user", []byte(`{"systemInstruction":{"parts":[{"text":"You are a search executor."}]},"contents":[{"role":"user","parts":[{"text":"one"},{"text":"two"}]}],"tools":[{"googleSearch":{}}],"generationConfig":{"maxOutputTokens":4096}}`), false},
+		{"extra-system-role", func() []byte {
+			var m map[string]any
+			_ = json.Unmarshal(base, &m)
+			m["systemInstruction"].(map[string]any)["role"] = "user"
+			raw, _ := json.Marshal(m)
+			return raw
+		}(), false},
+		{"extra-system-part", func() []byte {
+			var m map[string]any
+			_ = json.Unmarshal(base, &m)
+			sys := m["systemInstruction"].(map[string]any)
+			sys["parts"] = append(sys["parts"].([]any), map[string]any{"text": "second"})
+			raw, _ := json.Marshal(m)
+			return raw
+		}(), false},
+		{"extra-safety-camel", func() []byte {
+			m := clone()
+			m["safetySettings"] = []any{map[string]any{"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"}}
+			raw, _ := json.Marshal(m)
+			return raw
+		}(), false},
+		{"extra-safety-snake", func() []byte {
+			m := clone()
+			m["safety_settings"] = []any{map[string]any{"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"}}
+			raw, _ := json.Marshal(m)
+			return raw
+		}(), false},
+		{"extra-top-level-field", func() []byte {
+			m := clone()
+			m["extra"] = true
+			raw, _ := json.Marshal(m)
+			return raw
+		}(), false},
+		{"missing-system-instruction", func() []byte {
+			m := clone()
+			delete(m, "systemInstruction")
+			raw, _ := json.Marshal(m)
+			return raw
+		}(), false},
+		{"missing-generation-config", func() []byte {
+			m := clone()
+			delete(m, "generationConfig")
+			raw, _ := json.Marshal(m)
+			return raw
+		}(), false},
+		{"extra-generation-config-field", func() []byte {
+			m := clone()
+			m["generationConfig"].(map[string]any)["temperature"] = 0.5
+			raw, _ := json.Marshal(m)
+			return raw
+		}(), false},
+		{"google-search-domain-parameter", func() []byte {
+			m := clone()
+			tools := m["tools"].([]any)
+			tools[0].(map[string]any)["googleSearch"] = map[string]any{"includedDomains": []any{"example.com"}}
+			raw, _ := json.Marshal(m)
+			return raw
+		}(), false},
+		{"extra-native-tool", func() []byte {
+			m := clone()
+			tools := m["tools"].([]any)
+			tools[0].(map[string]any)["codeExecution"] = map[string]any{}
+			raw, _ := json.Marshal(m)
+			return raw
+		}(), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := captureAntigravityExecute(t, agyWebSearchConfig(), "gemini-3.5-flash-lite", tc.body, tc.stream, nil)
+			if got["requestType"] == "web_search" {
+				t.Fatalf("variant converted to web_search: %s", mustJSON(got))
+			}
+			if strings.Contains(mustJSONString(got), `"enhancedContent"`) {
+				t.Fatalf("variant gained official search tools: %s", mustJSON(got))
+			}
+		})
+	}
+	t.Run("model-not-in-account-search-list", func(t *testing.T) {
+		models := []*registry.ModelInfo{{ID: "gemini-3.5-flash-lite", SupportsWebSearch: true}, {ID: "gemini-4-neon-high"}}
+		got := captureAntigravityExecute(t, agyWebSearchConfig(), "gemini-4-neon-high", base, false, models)
+		if got["requestType"] == "web_search" || strings.Contains(mustJSONString(got), `"enhancedContent"`) {
+			t.Fatalf("model outside account search list was converted: %s", mustJSON(got))
+		}
+	})
 }
 
 func TestAntigravityGeminiRequestWithFunctionDeclarationsKeepsAGYProfile(t *testing.T) {
 	payload := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"web_search","description":"search","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}]}]}`)
-	got := buildAntigravityGeminiFinalBody(t, agyWebSearchConfig(), "gemini-4-neon-high", payload)
+	got := captureAntigravityExecute(t, agyWebSearchConfig(), "gemini-4-neon-high", payload, false, nil)
 	if got["requestType"] != "custom_agent" {
 		t.Fatalf("requestType = %v, want custom_agent (AGY agent profile unchanged)", got["requestType"])
 	}
-	raw, _ := json.Marshal(got)
-	if !strings.Contains(string(raw), `"call_mcp_tool"`) {
-		t.Fatalf("AGY client builtin declarations missing for function request: %s", raw)
+	if !strings.Contains(mustJSONString(got), `"call_mcp_tool"`) {
+		t.Fatalf("AGY client builtin declarations missing for function request: %s", mustJSON(got))
 	}
 }
 
-func jsonString(value string) string {
-	raw, _ := json.Marshal(value)
-	return string(raw)
-}
-
-func TestAntigravityGeminiPureGoogleSearchOfficialShapeWithVariantOutputCap(t *testing.T) {
-	official := officialFixtureBody(t)
-	query := official["request"].(map[string]any)["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
-	payload := []byte(`{"systemInstruction":{"parts":[{"text":"custom search prompt"}]},"contents":[{"role":"user","parts":[{"text":` + jsonString(query) + `}]}],"tools":[{"googleSearch":{}}],"generationConfig":{"maxOutputTokens":4096}}`)
-
-	got := buildAntigravityGeminiFinalBodyWithMaxOutput(t, agyWebSearchConfig(), "gemini-3.5-flash-lite", payload, 4096)
-
-	if !reflect.DeepEqual(got, official) {
-		gotJSON, _ := json.MarshalIndent(got, "", "  ")
-		wantJSON, _ := json.MarshalIndent(official, "", "  ")
-		t.Fatalf("variant max-output cap changed official search request\nGOT:\n%s\nWANT:\n%s", gotJSON, wantJSON)
+func buildDirectAntigravityBody(t *testing.T, cfg *config.Config, auth *cliproxyauth.Auth, model string, payload []byte, format sdktranslator.Format, maxOutput int, officialSearch bool) map[string]any {
+	t.Helper()
+	exec := &AntigravityExecutor{cfg: cfg}
+	sel := cliproxyauth.AntigravityModelSelection{ID: model, MaxOutputTokens: maxOutput}
+	opts := cliproxyexecutor.Options{SourceFormat: format}
+	ctx := withAntigravityRequestOptions(context.Background(), opts, cliproxyexecutor.Request{Model: model, Payload: payload})
+	if officialSearch {
+		ctx = withAntigravityOfficialGeminiWebSearch(ctx, true)
 	}
-}
-
-func TestAntigravityHostedExecutorSearchPayloadConvertsWithExactQuery(t *testing.T) {
-	official := officialFixtureBody(t)
-	const query = "CLIProxyAPI latest release"
-	// Exact JSON built by Avibe core/handlers/model_hub/hosted_executor.executor_request for web_search.
-	hosted := []byte(`{"systemInstruction": {"parts": [{"text": "You are a search executor. Search the web once for the user's query with Google Search. Then list what you found as a numbered list, most relevant first. For each result, write one or two sentences stating what the page says about the query, and cite the result in each sentence. Write nothing else."}]}, "contents": [{"role": "user", "parts": [{"text": "CLIProxyAPI latest release"}]}], "tools": [{"googleSearch": {}}], "generationConfig": {"maxOutputTokens": 4096}}`)
-
-	got := buildAntigravityGeminiFinalBody(t, agyWebSearchConfig(), "gemini-3.5-flash-lite", hosted)
-	if got["requestType"] != "web_search" {
-		t.Fatalf("requestType = %v, want web_search (hosted executor payload must satisfy conversion)", got["requestType"])
-	}
-	gotRequest := got["request"].(map[string]any)
-	gotQuery := gotRequest["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
-	if gotQuery != query {
-		t.Fatalf("engine search query = %q, want exact web_search query %q", gotQuery, query)
-	}
-	officialRequest := official["request"].(map[string]any)
-	officialRequest["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"] = query
-	if !reflect.DeepEqual(got, official) {
-		gotJSON, _ := json.MarshalIndent(got, "", "  ")
-		wantJSON, _ := json.MarshalIndent(official, "", "  ")
-		t.Fatalf("hosted executor request after conversion differs from official shape beyond query\nGOT:\n%s\nWANT:\n%s", gotJSON, wantJSON)
-	}
-}
-
-func TestAntigravityGeminiPureSearchDoesNotConvertOutsideOnePlainUserQuery(t *testing.T) {
-	cfg := agyWebSearchConfig()
-	cases := []struct {
-		name     string
-		model    string
-		payload  string
-		original string
-	}{
-		{
-			name:    "conversation-history",
-			model:   "gemini-3.5-flash-lite",
-			payload: `{"contents":[{"role":"user","parts":[{"text":"earlier question"}]},{"role":"model","parts":[{"text":"earlier reply"}]},{"role":"user","parts":[{"text":"final query"}]}],"tools":[{"googleSearch":{}}]}`,
-		},
-		{
-			name:    "model-first",
-			model:   "gemini-3.5-flash-lite",
-			payload: `{"contents":[{"role":"model","parts":[{"text":"earlier model text"}]}],"tools":[{"googleSearch":{}}]}`,
-		},
-		{
-			name:    "multi-part-user",
-			model:   "gemini-3.5-flash-lite",
-			payload: `{"contents":[{"role":"user","parts":[{"text":"first part"},{"text":"second part"}]}],"tools":[{"googleSearch":{}}]}`,
-		},
-		{
-			name:    "google-search-with-domain-parameter",
-			model:   "gemini-3.5-flash-lite",
-			payload: `{"contents":[{"role":"user","parts":[{"text":"query"}]}],"tools":[{"googleSearch":{"includedDomains":["example.com"]}}]}`,
-		},
-		{
-			name:     "caller-safety-settings",
-			model:    "gemini-3.5-flash-lite",
-			payload:  `{"contents":[{"role":"user","parts":[{"text":"query"}]}],"tools":[{"googleSearch":{}}]}`,
-			original: `{"contents":[{"role":"user","parts":[{"text":"query"}]}],"tools":[{"googleSearch":{}}],"safetySettings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_NONE"}]}`,
-		},
-		{
-			name:    "model-not-in-account-search-list",
-			model:   "gemini-4-neon-high",
-			payload: `{"contents":[{"role":"user","parts":[{"text":"query"}]}],"tools":[{"googleSearch":{}}]}`,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			original := tc.original
-			if original == "" {
-				original = tc.payload
-			}
-			got := buildAntigravityGeminiFinalBodyWithSource(t, cfg, tc.model, []byte(tc.payload), []byte(original), 0)
-			if got["requestType"] == "web_search" {
-				t.Fatalf("request was converted to web_search: %s", mustJSON(got))
-			}
-			tools, _ := json.Marshal(got["request"])
-			if strings.Contains(string(tools), `"enhancedContent"`) {
-				t.Fatalf("request got official search tools despite failing conversion guard: %s", mustJSON(got))
-			}
-		})
-	}
-}
-
-func TestAntigravityTypedWebSearchKeepsVariantOutputCap(t *testing.T) {
-	payload := []byte(`{"requestType":"web_search","request":{"contents":[{"role":"user","parts":[{"text":"query"}]}],"tools":[{"googleSearch":{"enhancedContent":{"imageSearch":{"maxResultCount":5}}}}],"generationConfig":{"candidateCount":1,"maxOutputTokens":8192}}}`)
-	auth := &cliproxyauth.Auth{ID: "auth-typed-web-search", Provider: "antigravity", Metadata: map[string]any{"project_id": "project-1"}}
-	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatOpenAIResponse}
-	ctx := withAntigravityRequestOptions(context.Background(), opts, cliproxyexecutor.Request{Model: "gemini-3.5-flash-lite", Payload: payload})
-	sel := cliproxyauth.AntigravityModelSelection{ID: "gemini-3.5-flash-lite", MaxOutputTokens: 4096}
-	built, err := (&AntigravityExecutor{cfg: agyWebSearchConfig()}).buildRequestForModelDocRouted(ctx, auth, "token", sel, ojson.NewDoc(payload), false, "", "https://example.com", false)
+	built, err := exec.buildRequestForModelDocRouted(ctx, auth, "token", sel, ojson.NewDoc(payload), false, "", "https://example.com", false)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -250,10 +301,25 @@ func TestAntigravityTypedWebSearchKeepsVariantOutputCap(t *testing.T) {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("unmarshal body: %v body=%s", err, string(raw))
 	}
-	gen, _ := body["request"].(map[string]any)["generationConfig"].(map[string]any)
-	maxOut, _ := gen["maxOutputTokens"].(float64)
-	if maxOut != 4096 {
-		t.Fatalf("typed web_search maxOutputTokens = %v, want 4096 (same as -3): %s", gen["maxOutputTokens"], mustJSON(body))
+	return body
+}
+
+func TestAntigravityOfficialSearchVariantOutputCapKeepsOfficialShape(t *testing.T) {
+	const query = "CLIProxyAPI latest release"
+	official := officialFixtureWithQuery(t, query)
+	payload := buildAntigravityOfficialWebSearchRequest("gemini-3.5-flash-lite", query)
+	auth := &cliproxyauth.Auth{ID: "auth-official-cap", Provider: "antigravity", Metadata: map[string]any{"project_id": "project-redacted"}}
+	got := buildDirectAntigravityBody(t, agyWebSearchConfig(), auth, "gemini-3.5-flash-lite", payload, sdktranslator.FormatGemini, 4096, true)
+	assertOfficialBody(t, got, official)
+}
+
+func TestAntigravityTypedWebSearchKeepsVariantOutputCap(t *testing.T) {
+	payload := []byte(`{"requestType":"web_search","request":{"contents":[{"role":"user","parts":[{"text":"query"}]}],"tools":[{"googleSearch":{"enhancedContent":{"imageSearch":{"maxResultCount":5}}}}],"generationConfig":{"candidateCount":1,"maxOutputTokens":8192}}}`)
+	auth := &cliproxyauth.Auth{ID: "auth-typed-web-search", Provider: "antigravity", Metadata: map[string]any{"project_id": "project-1"}}
+	got := buildDirectAntigravityBody(t, agyWebSearchConfig(), auth, "gemini-3.5-flash-lite", payload, sdktranslator.FormatOpenAIResponse, 4096, false)
+	gen, _ := got["request"].(map[string]any)["generationConfig"].(map[string]any)
+	if gen["maxOutputTokens"] != float64(4096) {
+		t.Fatalf("typed web_search maxOutputTokens = %v, want 4096 (same as -3): %s", gen["maxOutputTokens"], mustJSON(got))
 	}
 }
 
@@ -262,25 +328,25 @@ func TestAntigravityNativeCustomAgentAndInteractionsSearchAreNotRewritten(t *tes
 		t.Run(format.String(), func(t *testing.T) {
 			payload := []byte(`{"requestType":"custom_agent","request":{"contents":[{"role":"user","parts":[{"text":"query"}]}],"tools":[{"googleSearch":{}}]}}`)
 			auth := &cliproxyauth.Auth{ID: "auth-native-search", Provider: "antigravity", Metadata: map[string]any{"project_id": "project-1"}}
-			opts := cliproxyexecutor.Options{SourceFormat: format}
-			ctx := withAntigravityRequestOptions(context.Background(), opts, cliproxyexecutor.Request{Model: "gemini-3.5-flash-lite", Payload: payload})
-			built, err := (&AntigravityExecutor{cfg: agyWebSearchConfig()}).buildRequestForModelDocRouted(ctx, auth, "token", cliproxyauth.AntigravityModelSelection{ID: "gemini-3.5-flash-lite"}, ojson.NewDoc(payload), false, "", "https://example.com", false)
-			if err != nil {
-				t.Fatalf("build request: %v", err)
+			got := buildDirectAntigravityBody(t, agyWebSearchConfig(), auth, "gemini-3.5-flash-lite", payload, format, 0, false)
+			if got["requestType"] != "custom_agent" {
+				t.Fatalf("requestType = %v, want custom_agent unchanged", got["requestType"])
 			}
-			raw, _ := io.ReadAll(built.httpReq.Body)
-			var body map[string]any
-			if err := json.Unmarshal(raw, &body); err != nil {
-				t.Fatalf("unmarshal body: %v body=%s", err, string(raw))
-			}
-			if body["requestType"] != "custom_agent" {
-				t.Fatalf("requestType = %v, want custom_agent unchanged", body["requestType"])
-			}
-			if strings.Contains(string(raw), `"enhancedContent"`) || strings.Contains(string(raw), `"systemInstruction":{"role":"user","parts":[{"text":"You are a search engine bot`) {
-				t.Fatalf("non-Gemini request was rewritten to official search shape: %s", raw)
+			if strings.Contains(mustJSONString(got), `"enhancedContent"`) {
+				t.Fatalf("non-Gemini request was rewritten to official search shape: %s", mustJSON(got))
 			}
 		})
 	}
+}
+
+func jsonString(value string) string {
+	raw, _ := json.Marshal(value)
+	return string(raw)
+}
+
+func mustJSONString(value any) string {
+	raw, _ := json.Marshal(value)
+	return string(raw)
 }
 
 func mustJSON(value any) string {
