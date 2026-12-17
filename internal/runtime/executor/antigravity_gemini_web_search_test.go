@@ -13,6 +13,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
+	antigravitygemini "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/antigravity/gemini"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
@@ -132,5 +133,42 @@ func TestAntigravityGeminiPureGoogleSearchOfficialShapeWithVariantOutputCap(t *t
 		gotJSON, _ := json.MarshalIndent(got, "", "  ")
 		wantJSON, _ := json.MarshalIndent(official, "", "  ")
 		t.Fatalf("variant max-output cap changed official search request\nGOT:\n%s\nWANT:\n%s", gotJSON, wantJSON)
+	}
+}
+
+func TestAntigravityGeminiWebSearchResponseKeepsGroundingMetadata(t *testing.T) {
+	const fixturePath = "helps/fixtures/antigravity_web_search_response_1_5_32.json"
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read official response fixture: %v", err)
+	}
+	out := antigravitygemini.ConvertAntigravityResponseToGeminiNonStream(context.Background(), "gemini-3.5-flash-lite", nil, nil, raw, nil)
+	var got map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("unmarshal engine response: %v body=%s", err, string(out))
+	}
+	var upstream map[string]any
+	if err := json.Unmarshal(raw, &upstream); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+	gotCandidates, _ := got["candidates"].([]any)
+	if len(gotCandidates) == 0 {
+		t.Fatalf("engine response has no candidates: %s", string(out))
+	}
+	gotCandidate, _ := gotCandidates[0].(map[string]any)
+	gotGrounding, ok := gotCandidate["groundingMetadata"].(map[string]any)
+	if !ok {
+		t.Fatalf("engine response lost groundingMetadata: %s", string(out))
+	}
+	upstreamResponse, _ := upstream["response"].(map[string]any)
+	upstreamCandidates, _ := upstreamResponse["candidates"].([]any)
+	wantGrounding := upstreamCandidates[0].(map[string]any)["groundingMetadata"]
+	if !reflect.DeepEqual(gotGrounding, wantGrounding) {
+		gotJSON, _ := json.MarshalIndent(gotGrounding, "", "  ")
+		wantJSON, _ := json.MarshalIndent(wantGrounding, "", "  ")
+		t.Fatalf("groundingMetadata changed\nGOT:\n%s\nWANT:\n%s", gotJSON, wantJSON)
+	}
+	if gotCandidate["finishReason"] != "STOP" {
+		t.Fatalf("finishReason = %v, want STOP", gotCandidate["finishReason"])
 	}
 }
