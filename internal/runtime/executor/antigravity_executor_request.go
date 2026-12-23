@@ -22,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	antigravitygemini "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/antigravity/gemini"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -39,6 +40,23 @@ type antigravityRequestOptions struct {
 	nativeSafetyCategories bool
 	crossAccountFailover   bool
 	isNativeContinuation   bool
+}
+
+type antigravityOfficialGeminiWebSearchKey struct{}
+
+func withAntigravityOfficialGeminiWebSearch(ctx context.Context, value bool) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, antigravityOfficialGeminiWebSearchKey{}, value)
+}
+
+func antigravityOfficialGeminiWebSearchFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	value, _ := ctx.Value(antigravityOfficialGeminiWebSearchKey{}).(bool)
+	return value
 }
 
 func withAntigravityRequestOptions(ctx context.Context, opts cliproxyexecutor.Options, req cliproxyexecutor.Request) context.Context {
@@ -114,13 +132,14 @@ func antigravityPayloadHasUsageMetadata(raw []byte) bool {
 }
 
 type antigravityPreparedRequest struct {
-	model              helps.AntigravityRequestModel
-	auth               *cliproxyauth.Auth
-	token              string
-	originalPayload    []byte
-	originalTranslated []byte
-	translated         []byte
-	cooldownRejected   bool
+	model                   helps.AntigravityRequestModel
+	auth                    *cliproxyauth.Auth
+	token                   string
+	originalPayload         []byte
+	originalTranslated      []byte
+	translated              []byte
+	cooldownRejected        bool
+	officialGeminiWebSearch bool
 }
 
 func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, baseModel string, stream, countTokens bool) (antigravityPreparedRequest, error) {
@@ -179,6 +198,47 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 			}
 		}
 		translateCtx = helps.WithPayloadRequestPath(translateCtx, helps.PayloadRequestPath(opts))
+		// The web-search translator resolves the model that runs the separate
+		// web_search request (the account's webSearchModelIds model when the
+		// requested model itself is not listed). Select that model here so the
+		// request builder keeps it instead of overwriting it with selection.ID.
+		resolveWebSearchExecutionModel := func(credential *cliproxyauth.Auth) error {
+			searchModel := antigravityWebSearchEnvelopeModel(prepared.translated)
+			if searchModel == "" {
+				return nil
+			}
+			// Resolve against the selected credential's own catalog even when the
+			// envelope model equals the initially selected model: another credential
+			// may advertise the same native model id as search-capable. A credential
+			// with no registered model catalog keeps the envelope model as-is.
+			if searchModel == model.ID && len(registry.GetGlobalRegistry().GetModelsForClient(credential.ID)) == 0 {
+				return nil
+			}
+			candidates := antigravityWebSearchExecutionModelsForCredential(translateCtx, e.cfg, credential, searchModel, model.Level)
+			if len(candidates) == 0 {
+				return cliproxyauth.RejectAntigravityTarget(fmt.Errorf("antigravity web search model unavailable for credential %s", credential.ID))
+			}
+			// Admission and cooldown checks run per candidate so another healthy
+			// search-capable model of the same credential can still serve the request.
+			cooldownModel := ""
+			cooldownErr := error(nil)
+			for _, candidate := range candidates {
+				if candidate.ID != baseModel {
+					if errCooldown := cliproxyauth.CheckAntigravityTargetModel(translateCtx, credential, candidate.ID, time.Now(), useCredits); errCooldown != nil {
+						cooldownModel, cooldownErr = candidate.ID, errCooldown
+						continue
+					}
+				}
+				if errCooldown := e.checkAntigravityRequestCooldown(translateCtx, credential, candidate.ID, countTokens); errCooldown != nil {
+					cooldownModel, cooldownErr = candidate.ID, errCooldown
+					continue
+				}
+				model = candidate
+				prepared.model = model
+				return nil
+			}
+			return rejectCooldown(cooldownModel, cooldownErr)
+		}
 		envelope := sdktranslator.RequestEnvelope{Format: from, Model: model.ID, Body: original, Stream: stream, ModelInfo: model.TranslationModelInfo(req, baseModel, from)}
 		if countTokens {
 			translated := helps.TranslateRequestEnvelopeWithCodexMultiAgentV2(translateCtx, opts.Headers, e.cfg, from, to, envelope)
@@ -187,11 +247,23 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 			}
 			prepared.translated = translated.Body
 			prepared.originalTranslated = append([]byte(nil), translated.Body...)
-			return nil
+			return resolveWebSearchExecutionModel(credential)
 		}
 		var errTranslate error
 		prepared.originalTranslated, prepared.translated, errTranslate = helps.TranslateRequestEnvelopePairWithCodexMultiAgentV2(translateCtx, opts.Headers, e.cfg, from, to, envelope, original, original)
-		return errTranslate
+		if errTranslate != nil {
+			return errTranslate
+		}
+		prepared.officialGeminiWebSearch = false
+		if from == sdktranslator.FormatGemini && antigravityGeminiModelSearchCapable(credential, model.ID) {
+			if query, ok := antigravityGeminiHostedExecutorSearchQuery(source); ok {
+				searchPayload := buildAntigravityOfficialWebSearchRequest(model.ID, query)
+				prepared.translated = searchPayload
+				prepared.originalTranslated = append([]byte(nil), searchPayload...)
+				prepared.officialGeminiWebSearch = true
+			}
+		}
+		return resolveWebSearchExecutionModel(credential)
 	}
 	// A translation refusal must precede token refresh and any upstream request.
 	if errTranslate := translate(auth); errTranslate != nil {
@@ -225,6 +297,154 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 		cliproxyexecutor.SetUpstreamAttemptModel(ctx, prepared.model.ID)
 	}
 	return prepared, nil
+}
+
+// antigravityWebSearchExecutionModelForCredential resolves the web-search
+// execution model against the selected credential's own model list, so a
+// fallback never names a model another credential exposes or this one excludes.
+func antigravityWebSearchExecutionModelForCredential(ctx context.Context, cfg *config.Config, credential *cliproxyauth.Auth, envelopeModel string, level thinking.ThinkingLevel) (helps.AntigravityRequestModel, bool) {
+	candidates := antigravityWebSearchExecutionModelsForCredential(ctx, cfg, credential, envelopeModel, level)
+	if len(candidates) == 0 {
+		return helps.AntigravityRequestModel{}, false
+	}
+	return candidates[0], true
+}
+
+// antigravityWebSearchExecutionModelsForCredential returns the credential's
+// search-capable selections for envelopeModel in preference order.
+func antigravityWebSearchExecutionModelsForCredential(ctx context.Context, cfg *config.Config, credential *cliproxyauth.Auth, envelopeModel string, level thinking.ThinkingLevel) []helps.AntigravityRequestModel {
+	if credential == nil || strings.TrimSpace(credential.ID) == "" {
+		return nil
+	}
+	models := registry.GetGlobalRegistry().GetModelsForClient(credential.ID)
+	if len(models) == 0 {
+		return nil
+	}
+	normalizedEnvelope := strings.TrimSpace(thinking.ParseSuffix(strings.TrimSpace(envelopeModel)).ModelName)
+	candidates := make([]string, 0, len(models))
+	envelopeCandidate := -1
+	seen := make(map[string]struct{}, len(models))
+	for _, m := range models {
+		if !antigravityWebSearchModelAllowed(m) {
+			continue
+		}
+		// Use the native upstream identity, not a published OAuth alias.
+		id := antigravityWebSearchCapabilityModelID(m)
+		if id == "" {
+			continue
+		}
+		key := strings.ToLower(id)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		if id == normalizedEnvelope {
+			envelopeCandidate = len(candidates)
+		}
+		candidates = append(candidates, id)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	if envelopeCandidate > 0 {
+		ordered := make([]string, 0, len(candidates))
+		ordered = append(ordered, candidates[envelopeCandidate])
+		ordered = append(ordered, candidates[:envelopeCandidate]...)
+		ordered = append(ordered, candidates[envelopeCandidate+1:]...)
+		candidates = ordered
+	}
+	// Thinking-variant or reroute selection can move a search-capable entry to
+	// a sibling that does not support web search; keep the final execution
+	// model inside the credential's search-capable entries.
+	selections := make([]helps.AntigravityRequestModel, 0, len(candidates))
+	for _, candidate := range candidates {
+		selected := cliproxyauth.SelectAntigravityModel(ctx, credential, candidate, string(level), cfg)
+		if selected.ID == "" || !antigravityWebSearchSelectionSupportsSearch(models, selected) {
+			continue
+		}
+		selections = append(selections, helps.AntigravityRequestModel{AntigravityModelSelection: selected, Level: level})
+	}
+	return selections
+}
+
+// antigravityWebSearchModelAllowed reports whether a credential catalog record
+// advertises web search and is not explicitly vetoed for it.
+func antigravityWebSearchModelAllowed(m *registry.ModelInfo) bool {
+	if m == nil || !m.SupportsWebSearch {
+		return false
+	}
+	if capabilities := m.NativeCapabilities; capabilities != nil && capabilities.WebSearch != nil && !*capabilities.WebSearch {
+		return false
+	}
+	return true
+}
+
+// antigravityWebSearchCapabilityModelID returns the native upstream model id
+// used to match search-capable catalog entries.
+func antigravityWebSearchCapabilityModelID(m *registry.ModelInfo) string {
+	return strings.TrimSpace(thinking.ParseSuffix(strings.TrimSpace(antigravityWebSearchNativeModelID(m))).ModelName)
+}
+
+// antigravityWebSearchSelectionSupportsSearch reports whether the model the
+// credential actually selects is still search-capable. A published record for
+// the selected model decides; otherwise the capability the credential catalog
+// resolved for it applies (for example a bare family route restored from
+// persisted hints selecting a search-capable variant).
+func antigravityWebSearchSelectionSupportsSearch(models []*registry.ModelInfo, selected cliproxyauth.AntigravityModelSelection) bool {
+	// An explicit credential-catalog veto wins over a published registry record.
+	if selected.WebSearchExplicit && !selected.WebSearch {
+		return false
+	}
+	selectedID := strings.TrimSpace(thinking.ParseSuffix(strings.TrimSpace(selected.ID)).ModelName)
+	if selectedID == "" {
+		return false
+	}
+	matched := false
+	allowed := false
+	for _, m := range models {
+		if m == nil {
+			continue
+		}
+		if id := antigravityWebSearchCapabilityModelID(m); id == "" || !strings.EqualFold(id, selectedID) {
+			continue
+		}
+		matched = true
+		if antigravityWebSearchModelAllowed(m) {
+			allowed = true
+		}
+	}
+	if matched {
+		return allowed
+	}
+	return selected.WebSearch
+}
+
+// antigravityWebSearchNativeModelID returns the upstream model behind a
+// published registry route, falling back to the published id when the route
+// carries no separate source identity.
+func antigravityWebSearchNativeModelID(m *registry.ModelInfo) string {
+	if m == nil {
+		return ""
+	}
+	for _, candidate := range []string{m.SourceModelID, m.OAuthAliasSource, m.MetadataModelID, m.ID} {
+		if id := strings.TrimSpace(candidate); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// antigravityWebSearchEnvelopeModel returns the execution model of a
+// translated web_search envelope, or "" for any other request.
+func antigravityWebSearchEnvelopeModel(payload []byte) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	doc := ojson.NewDoc(payload)
+	if strings.TrimSpace(doc.Get("requestType").String()) != "web_search" {
+		return ""
+	}
+	return strings.TrimSpace(doc.Get("model").String())
 }
 
 func (e *AntigravityExecutor) checkAntigravityRequestCooldown(ctx context.Context, auth *cliproxyauth.Auth, model string, countTokens bool) error {
@@ -726,7 +946,14 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 	// rather than overwritten by freshly generated defaults.
 	helps.CanonicalizeAntigravitySessionIDDoc(doc)
 	helps.CanonicalizeAntigravityLabelsDoc(doc)
-	isAgent := geminiToAntigravityDocForAuthWithFailover(doc, selection, projectID, auth, reqOpts.preserveSafetySettings, reqOpts.crossAccountFailover, e.cfg != nil && e.cfg.Antigravity.StrictHubEnvelope, derivedSessionIDs...)
+	officialGeminiWebSearch := antigravityOfficialGeminiWebSearchFromContext(ctx)
+	cliClientProfile := antigravityCLIProfileActive(auth, e.cfg)
+	isAgent := geminiToAntigravityDocForAuthWithClientProfile(doc, selection, projectID, auth, reqOpts.preserveSafetySettings, reqOpts.crossAccountFailover, e.cfg != nil && e.cfg.Antigravity.StrictHubEnvelope, cliClientProfile, antigravityContentProfileIsAGY(e.cfg), derivedSessionIDs...)
+	var (
+		agyToolProfile   *helps.AntigravityAGYToolProfile
+		agyToolOpts      helps.AntigravityAGYToolProfileOptions
+		agyProfileActive bool
+	)
 	if useAICode {
 		if !reqOpts.preserveSafetySettings {
 			_ = doc.Delete("request.safety_settings")
@@ -773,8 +1000,11 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 	// contents, and systemInstruction; avoid re-synthesizing them.
 	if !isContinuationReq {
 		// A matched variant limits output using the same catalog as its ID and enum.
+		// A web_search request keeps the official shape, whose generationConfig has only candidateCount.
 		if selection.MaxOutputTokens > 0 {
-			helps.CapAntigravityMaxOutputTokensDoc(doc, selection.MaxOutputTokens, isClaudeModel)
+			if !officialGeminiWebSearch {
+				helps.CapAntigravityMaxOutputTokensDoc(doc, selection.MaxOutputTokens, isClaudeModel)
+			}
 		} else if maxOut, ok := antigravityRequestedMaxOutputTokensDoc(doc); ok {
 			modelInfo := registry.LookupModelInfo(modelName, "antigravity")
 			if modelInfo == nil && lowerModel != modelName {
@@ -786,6 +1016,16 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 		}
 		if antigravityRequestNeedsSchemaSanitizationDoc(doc) {
 			sanitizeAntigravityRequestSchemasForModelDoc(doc, useAntigravitySchema, isClaudeModel)
+		}
+		if isAgent && antigravityContentProfileIsAGY(e.cfg) && strings.Contains(strings.ToLower(selection.ID), "gemini") {
+			agyToolOpts = helps.AntigravityAGYToolProfileOptions{
+				IncludeBuiltins: strings.EqualFold(strings.TrimSpace(e.cfg.Antigravity.AGYBuiltinTools), "client"),
+				ServerName:      e.cfg.Antigravity.AGYMCPServerName,
+				CatalogMode:     e.cfg.Antigravity.AGYToolCatalog,
+			}
+			profile := helps.AntigravityAGYToolProfileFromDoc(doc, agyToolOpts)
+			agyToolProfile = &profile
+			agyProfileActive = true
 		}
 		if isAntigravityPublicCompaction(ctx) {
 			disableAntigravityPublicCompactionToolExecutionDoc(doc)
@@ -803,12 +1043,25 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 					_ = doc.Set("request.toolConfig.functionCallingConfig.mode", "VALIDATED")
 				}
 			}
-		} else if selection.MaxOutputTokens == 0 {
+		} else if selection.MaxOutputTokens == 0 && !cliClientProfile {
+			// The CLI always states an output limit; keep a caller-provided one
+			// instead of deleting it when the catalog offers no variant limit.
 			stripAntigravityMaxOutputTokensDoc(doc)
+		}
+		if cliClientProfile {
+			if level := doc.Get("request.generationConfig.thinkingConfig.thinkingLevel"); level.Exists() && strings.TrimSpace(level.String()) != "" {
+				_ = doc.Set("request.generationConfig.thinkingConfig.includeThoughts", true)
+			}
 		}
 	}
 
 	applyAntigravityNativeSignatureReplayIfNeededDoc(modelName, doc)
+	if agyProfileActive && agyToolProfile != nil {
+		_ = helps.ApplyAntigravityAGYHistoryDoc(doc, agyToolOpts.ServerName, agyToolProfile.Tools)
+		_ = helps.ApplyAntigravityAGYContentsDoc(doc)
+		_ = helps.ApplyAntigravityAGYBuiltinToolsDoc(doc, agyToolOpts.IncludeBuiltins)
+		_ = helps.ApplyAntigravityAGYSystemPromptDocWithSuffix(doc, agyToolProfile.Servers, helps.AntigravityAGYToolPromptSuffix(*agyToolProfile))
+	}
 	if reqOpts.nativeSafetyCategories {
 		if errSafety := helps.NormalizeAntigravityNativeSafetySettingsDoc(doc); errSafety != nil {
 			return out, statusErr{code: http.StatusBadRequest, msg: errSafety.Error(), requestScoped: true, requestStop: true}
@@ -1343,18 +1596,24 @@ var antigravityDeclarationContainers = []string{"functionDeclarations", "functio
 // array elements) survive verbatim, and changed nodes go through the same
 // sjson edits, scoped to one declaration.
 func sanitizeAntigravityToolSchemaDocumentForModel(payloadStr string, useAntigravitySchema, isClaudeModel bool) string {
-	toolSchemaCleaner := func(schema string, isParameterSchema bool) string {
+	toolSchemaCleaner := func(schema string, schemaKey string) string {
 		// Only declaration parameter schemas become Claude custom.input_schema upstream,
 		// so only they need Claude union flattening. Function return schemas keep the
 		// union-preserving cleaning like every other response-side schema.
-		if isClaudeModel && isParameterSchema {
+		if isClaudeModel && isParameterSchemaPath(schemaKey) {
 			return util.CleanJSONSchemaForAntigravityClaudeTool(schema, useAntigravitySchema)
+		}
+		// Gemini FunctionDeclaration.parameters and .response are proto Schema.
+		// AGY encodes those as protojson; JSON Schema carriers (*JsonSchema) stay
+		// on the JSON Schema dialect.
+		if isGeminiProtoSchemaPath(schemaKey) {
+			return util.CleanJSONSchemaForAntigravityGeminiProtoTool(schema, useAntigravitySchema)
 		}
 		return util.CleanJSONSchemaForAntigravityTool(schema, useAntigravitySchema)
 	}
-	cleanNestedToolSchema := func(schemaRaw string, isParameterSchema bool) string {
+	cleanNestedToolSchema := func(schemaRaw string, schemaKey string) string {
 		return cleanNestedSchema(func(schema string) string {
-			return toolSchemaCleaner(schema, isParameterSchema)
+			return toolSchemaCleaner(schema, schemaKey)
 		}, util.DedupeJSONSchemaRequired(schemaRaw))
 	}
 
@@ -1467,7 +1726,7 @@ func joinAntigravityElements(arrayIndex int, elements []ojson.Result, edits []an
 // the rename and schema cleaning to each declaration in isolation. It
 // reports whether any declaration actually changed so callers can keep the
 // original bytes when the array is already clean.
-func sanitizeAntigravityDeclarations(decls ojson.Result, clean func(schemaRaw string, isParameterSchema bool) string) (string, bool) {
+func sanitizeAntigravityDeclarations(decls ojson.Result, clean func(schemaRaw string, schemaKey string) string) (string, bool) {
 	elements := make([]ojson.Result, 0)
 	edits := make([]antigravityElementEdit, 0)
 	decls.ForEach(func(_, decl ojson.Result) bool {
@@ -1489,10 +1748,9 @@ func sanitizeAntigravityDeclarations(decls ojson.Result, clean func(schemaRaw st
 
 // sanitizeAntigravityDeclaration applies the declaration-level edits that
 // used to run against the whole tools document: parametersJsonSchema is
-// normalized onto parameters first without overwriting an existing non-null
-// canonical parameters field, then every object schema is cleaned in place.
-// Failed edits keep the declaration as-is and are only logged.
-func sanitizeAntigravityDeclaration(decl ojson.Result, clean func(schemaRaw string, isParameterSchema bool) string) string {
+// normalized onto parameters first, preferring a usable canonical schema,
+// then every object schema is cleaned according to its carrier.
+func sanitizeAntigravityDeclaration(decl ojson.Result, clean func(schemaRaw string, schemaKey string) string) string {
 	declRaw := decl.Raw
 	var declDoc *ojson.Doc
 	changed := false
@@ -1543,7 +1801,7 @@ func sanitizeAntigravityDeclaration(decl ojson.Result, clean func(schemaRaw stri
 		if !schema.IsObject() {
 			continue
 		}
-		cleanedSchema := clean(schema.Raw, isParameterSchemaPath(key))
+		cleanedSchema := clean(schema.Raw, key)
 		if cleanedSchema == schema.Raw {
 			continue
 		}
@@ -1662,6 +1920,16 @@ func isParameterSchemaPath(schemaPath string) bool {
 		key = schemaPath[idx+1:]
 	}
 	return strings.HasPrefix(key, "parameters")
+}
+
+// isGeminiProtoSchemaPath reports FunctionDeclaration fields whose wire type is
+// proto Schema (protojson), not a JSON Schema carrier (*JsonSchema).
+func isGeminiProtoSchemaPath(schemaPath string) bool {
+	key := schemaPath
+	if idx := strings.LastIndex(schemaPath, "."); idx >= 0 {
+		key = schemaPath[idx+1:]
+	}
+	return key == "parameters" || key == "response"
 }
 
 func cleanAntigravitySchemasAtPaths(payloadStr string, schemaPaths []string, clean func(string) string) string {
@@ -1864,15 +2132,116 @@ func resolveHost(base string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(base, "https://"), "http://")
 }
 
-func resolveUserAgent(auth *cliproxyauth.Auth, cfgs ...*config.Config) string {
-	if len(cfgs) > 0 && cfgs[0] != nil && cfgs[0].Antigravity.UserAgentPlatform != "" && antigravityConfiguredUserAgent(auth) == "" {
-		return misc.AntigravityUserAgentForPlatform(cfgs[0].Antigravity.UserAgentPlatform)
+const (
+	antigravityClientProfileHub = "hub"
+	antigravityClientProfileCLI = "cli"
+)
+
+// antigravityClientProfile returns the upstream client family the executor
+// imitates for this request. The default stays the Hub desktop application;
+// "cli" switches generate/stream/token/model calls to the Antigravity CLI
+// (agy) identity and envelope.
+func antigravityClientProfile(cfg *config.Config) string {
+	if cfg == nil {
+		return antigravityClientProfileHub
 	}
-	return misc.AntigravityRequestUserAgent(antigravityConfiguredUserAgent(auth))
+	if strings.EqualFold(strings.TrimSpace(cfg.Antigravity.ClientProfile), antigravityClientProfileCLI) {
+		return antigravityClientProfileCLI
+	}
+	return antigravityClientProfileHub
+}
+
+func isAntigravityCLIClientProfile(cfg *config.Config) bool {
+	return antigravityClientProfile(cfg) == antigravityClientProfileCLI
+}
+
+func antigravityContentProfileIsAGY(cfg *config.Config) bool {
+	return cfg != nil && strings.EqualFold(strings.TrimSpace(cfg.Antigravity.ContentProfile), "agy")
+}
+
+func (e *AntigravityExecutor) withAntigravityAGYScopedReplay(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, model string) context.Context {
+	// Reuse the authenticated scope and the existing Claude-facing replay
+	// identity. Do not opt other caller projections into this strict ledger.
+	owner, bound := cache.SignatureCacheScope(ctx)
+	if !bound || owner == "" || !antigravityContentProfileIsAGY(e.cfg) || !strings.Contains(strings.ToLower(model), "gemini") ||
+		opts.SourceFormat != sdktranslator.FormatClaude || cliproxyexecutor.ResponseFormatOrSource(opts) != sdktranslator.FormatClaude {
+		return ctx
+	}
+	sessionKey := antigravityReasoningReplayClientSessionKey(ctx, req, opts)
+	if sessionKey == "" || strings.HasPrefix(sessionKey, "derived:") || strings.HasPrefix(sessionKey, "prompt-cache:") || strings.HasPrefix(sessionKey, "pck:") {
+		return ctx
+	}
+	server := strings.TrimSpace(e.cfg.Antigravity.AGYMCPServerName)
+	if server == "" {
+		server = "tools"
+	}
+	return context.WithValue(ctx, antigravityAGYAggregateReplayKey{}, server)
+}
+
+// antigravityAGYResponseMappingEnabled mirrors the request-side conditions:
+// the profile must be on, the upstream model must be Gemini, and the request
+// must be an agent request whose tools were wrapped.
+func antigravityAGYResponseMappingEnabled(cfg *config.Config, model string, payload []byte) bool {
+	if !antigravityContentProfileIsAGY(cfg) {
+		return false
+	}
+	if !strings.Contains(strings.ToLower(model), "gemini") {
+		return false
+	}
+	requestType := strings.TrimSpace(ojson.GetBytesNoCopy(payload, "requestType").String())
+	return isAntigravityAgentRequestType(requestType)
+}
+
+// antigravityCLIProfileActive reports whether this request uses the CLI
+// identity. An explicit credential user_agent is authoritative: an
+// antigravity/cli/... UA selects the CLI profile, while any other explicit UA
+// keeps the Hub envelope.
+func antigravityCLIProfileActive(auth *cliproxyauth.Auth, cfg *config.Config) bool {
+	if configured := strings.ToLower(strings.TrimSpace(antigravityConfiguredUserAgent(auth))); configured != "" {
+		return strings.HasPrefix(configured, "antigravity/cli/")
+	}
+	return isAntigravityCLIClientProfile(cfg)
+}
+
+func resolveUserAgent(auth *cliproxyauth.Auth, cfgs ...*config.Config) string {
+	if configured := strings.TrimSpace(antigravityConfiguredUserAgent(auth)); configured != "" {
+		return misc.AntigravityRequestUserAgent(configured)
+	}
+	var cfg *config.Config
+	if len(cfgs) > 0 {
+		cfg = cfgs[0]
+	}
+	platform := ""
+	if cfg != nil {
+		platform = cfg.Antigravity.UserAgentPlatform
+	}
+	if isAntigravityCLIClientProfile(cfg) {
+		return misc.AntigravityCLIUserAgentForPlatform(platform)
+	}
+	if cfg != nil && platform != "" {
+		return misc.AntigravityUserAgentForPlatform(platform)
+	}
+	return misc.AntigravityUserAgent()
 }
 
 func resolveLoadCodeAssistUserAgent(auth *cliproxyauth.Auth, cfgs ...*config.Config) string {
-	return misc.AntigravityLoadCodeAssistUserAgent(resolveUserAgent(auth, cfgs...))
+	if configured := strings.TrimSpace(antigravityConfiguredUserAgent(auth)); configured != "" {
+		return misc.AntigravityLoadCodeAssistUserAgent(configured)
+	}
+	var cfg *config.Config
+	if len(cfgs) > 0 {
+		cfg = cfgs[0]
+	}
+	platform := ""
+	if cfg != nil {
+		platform = cfg.Antigravity.UserAgentPlatform
+	}
+	if isAntigravityCLIClientProfile(cfg) {
+		// Official CLI 1.5.27/1.5.28 sends loadCodeAssist with the CLI UA;
+		// entitlement negotiation is not a Hub-only path.
+		return misc.AntigravityCLIUserAgentForPlatform(platform)
+	}
+	return misc.AntigravityLoadCodeAssistUserAgent(misc.AntigravityUserAgentForPlatform(platform))
 }
 
 func antigravityConfiguredUserAgent(auth *cliproxyauth.Auth) string {
@@ -1949,6 +2318,10 @@ func geminiToAntigravityDocForAuthWithOptions(doc *ojson.Doc, selection cliproxy
 }
 
 func geminiToAntigravityDocForAuthWithFailover(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, preserveSafetySettings, crossAccountFailover, strict bool, derivedSessionIDs ...string) bool {
+	return geminiToAntigravityDocForAuthWithClientProfile(doc, selection, projectID, auth, preserveSafetySettings, crossAccountFailover, strict, false, false, derivedSessionIDs...)
+}
+
+func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, preserveSafetySettings, crossAccountFailover, strict, cliClientProfile, stableSessionIDs bool, derivedSessionIDs ...string) bool {
 	if doc == nil {
 		return false
 	}
@@ -1990,6 +2363,10 @@ func geminiToAntigravityDocForAuthWithFailover(doc *ojson.Doc, selection cliprox
 	case !reqTypeRes.Exists() || (reqTypeRes.Type == ojson.String && strings.TrimSpace(reqTypeRes.Str) == ""):
 		if isImageModel {
 			reqType = "image_gen"
+		} else if cliClientProfile {
+			// The Antigravity CLI runs a custom agent: its request type is
+			// custom_agent, and requestId uses the same prefix.
+			reqType = "custom_agent"
 		} else {
 			reqType = "agent"
 		}
@@ -2110,13 +2487,49 @@ func geminiToAntigravityDocForAuthWithFailover(doc *ojson.Doc, selection cliprox
 				sessionID = generateStableSessionIDDocForAuth(doc, authID)
 			}
 		}
+		if stableSessionIDs {
+			// Use a wire sessionId that is itself the deterministic session key:
+			// a follow-up carrying only this value rebuilds the same key after a
+			// restart or cache eviction, without relying on alias state.
+			// Canonical/derived session identity wins over a generic body value.
+			switch {
+			case derivedSessionID != "":
+				// session.Enrich canonicalizes an explicit body request.sessionId
+				// into canonical metadata; that derived value is a hash of our own
+				// wire ID, so hashing it again would move the key on every follow-up.
+				// Recognize the body-derived case and keep the incoming wire value;
+				// a header/execution-derived canonical session still wins.
+				fromBody := false
+				if incomingSessionID != "" {
+					if info, okInfo := cliproxysession.ExtractSessionInfo(nil, doc.Bytes(), nil); okInfo && info.SessionID != "" {
+						canonical := cliproxysession.BoundSessionIdentity(info.SessionID)
+						fromBody = canonical != "" && helps.AntigravitySessionIDForCanonicalSession(authID, canonical) == derivedSessionID
+					}
+				}
+				if fromBody {
+					sessionID = helps.PositiveAntigravitySessionID(incomingSessionID)
+				} else {
+					sessionID = helps.PositiveAntigravitySessionID(helps.HashAntigravitySessionID([]byte("agy-content:" + derivedSessionID)))
+				}
+			case incomingSessionID != "":
+				sessionID = helps.PositiveAntigravitySessionID(incomingSessionID)
+			case sessionID != "":
+				sessionID = helps.PositiveAntigravitySessionID(helps.HashAntigravitySessionID([]byte("agy-content:" + sessionID)))
+			}
+		}
 		_ = doc.Set("request.sessionId", sessionID)
 		if isAntigravityAgentRequestType(reqType) {
-			helps.ApplyAntigravityAgentEnvelopeWithOptions(doc, auth, sessionID, modelName, selection.Enum, crossAccountFailover, strict)
-			if authID != "" {
+			helps.ApplyAntigravityAgentEnvelopeWithStableIDs(doc, auth, sessionID, modelName, selection.Enum, crossAccountFailover, strict, stableSessionIDs)
+			if authID != "" && !stableSessionIDs {
 				if effectiveCascade := strings.TrimSpace(doc.Get("request.labels.cascade_id").String()); effectiveCascade != "" {
 					_ = doc.Set("request.sessionId", helps.HashAntigravitySessionID([]byte(effectiveCascade)))
 				}
+			}
+			if cliClientProfile {
+				// The CLI always sends a positive signed 64-bit sessionId and
+				// tags its own trajectory source.
+				_ = doc.Set("request.sessionId", helps.PositiveAntigravitySessionID(doc.Get("request.sessionId").String()))
+				_ = doc.Set("request.labels.trajectory_source", "CORTEX_TRAJECTORY_SOURCE_CLI")
 			}
 		} else if crossAccountFailover {
 			newRequestID := generateNonAgentAntigravityRequestID(reqType, sessionID, strict)

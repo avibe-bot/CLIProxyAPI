@@ -107,6 +107,7 @@ func AntigravityWebSearchModelFor(modelID string) string {
 	if modelID == "" {
 		return ""
 	}
+	aliasMatch := ""
 	for _, model := range GetGlobalRegistry().GetAvailableModelsByProvider("antigravity") {
 		if model == nil {
 			continue
@@ -115,11 +116,97 @@ func AntigravityWebSearchModelFor(modelID string) string {
 		if currentModelID == "" {
 			continue
 		}
+		if !antigravityModelMatchesCapabilityID(model, modelID) {
+			continue
+		}
+		if !antigravityModelWebSearchAllowed(model) {
+			continue
+		}
 		if currentModelID == modelID {
-			if model.SupportsWebSearch {
-				return currentModelID
+			return currentModelID
+		}
+		if aliasMatch == "" {
+			aliasMatch = currentModelID
+		}
+	}
+	return aliasMatch
+}
+
+// antigravityModelMatchesCapabilityID reports whether a registry record is the
+// requested model, matching its published ID or the native identity behind a
+// published OAuth alias.
+func antigravityModelMatchesCapabilityID(model *ModelInfo, modelID string) bool {
+	if model == nil {
+		return false
+	}
+	for _, candidate := range []string{model.ID, model.SourceModelID, model.OAuthAliasSource, model.MetadataModelID} {
+		if normalizeAntigravityCapabilityModelID(candidate) == modelID {
+			return true
+		}
+	}
+	return false
+}
+
+// AntigravityWebSearchExecutionModel returns the Antigravity model that runs
+// the web_search request for modelID. A model the account catalog lists for
+// web search runs it itself. Any other Antigravity model falls back to the
+// account's web-search model (fetchAvailableModels.webSearchModelIds), since
+// the search is a separate request; a model the Antigravity provider does not
+// serve returns "".
+func AntigravityWebSearchExecutionModel(modelID string) string {
+	modelID = normalizeAntigravityCapabilityModelID(modelID)
+	if modelID == "" {
+		return ""
+	}
+	requestedFound := false
+	fallback := ""
+	for _, model := range GetGlobalRegistry().GetAvailableModelsByProvider("antigravity") {
+		if model == nil {
+			continue
+		}
+		native := antigravityNativeCapabilityModelID(model)
+		if native == "" {
+			continue
+		}
+		if antigravityModelMatchesCapabilityID(model, modelID) {
+			requestedFound = true
+			if antigravityModelWebSearchAllowed(model) {
+				return native
 			}
-			return ""
+			continue
+		}
+		if fallback == "" && antigravityModelWebSearchAllowed(model) {
+			fallback = native
+		}
+	}
+	if requestedFound {
+		return fallback
+	}
+	return ""
+}
+
+// antigravityModelWebSearchAllowed reports whether the record advertises web
+// search and is not explicitly vetoed for it.
+func antigravityModelWebSearchAllowed(model *ModelInfo) bool {
+	if model == nil || !model.SupportsWebSearch {
+		return false
+	}
+	if capabilities := model.NativeCapabilities; capabilities != nil && capabilities.WebSearch != nil && !*capabilities.WebSearch {
+		return false
+	}
+	return true
+}
+
+// antigravityNativeCapabilityModelID returns the upstream native model identity
+// behind a registry record (a published OAuth alias carries it in its source
+// fields), falling back to the record ID.
+func antigravityNativeCapabilityModelID(model *ModelInfo) string {
+	if model == nil {
+		return ""
+	}
+	for _, candidate := range []string{model.SourceModelID, model.OAuthAliasSource, model.MetadataModelID, model.ID} {
+		if id := normalizeAntigravityCapabilityModelID(candidate); id != "" {
+			return id
 		}
 	}
 	return ""

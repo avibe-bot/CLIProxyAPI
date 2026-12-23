@@ -154,6 +154,7 @@ func (e *HTTPStatusError) ResponseBody() []byte {
 // AntigravityAuth handles Antigravity OAuth authentication
 type AntigravityAuth struct {
 	platform               string
+	clientProfile          string
 	httpClient             *http.Client
 	endpointMu             sync.RWMutex
 	endpointURL            string
@@ -162,6 +163,29 @@ type AntigravityAuth struct {
 	onboardPollIntervalSet bool
 	onboardPollInterval    time.Duration
 	onboardMaxPollAttempts int
+}
+
+// SetClientProfile records the effective client family ("cli" or "hub") for
+// project-discovery requests.
+func (o *AntigravityAuth) SetClientProfile(profile string) {
+	if o == nil {
+		return
+	}
+	o.endpointMu.Lock()
+	o.clientProfile = strings.ToLower(strings.TrimSpace(profile))
+	o.endpointMu.Unlock()
+}
+
+// isCLIClientProfile reports whether the effective client family is "cli".
+// It reads clientProfile under endpointMu so it cannot race SetClientProfile.
+func (o *AntigravityAuth) isCLIClientProfile() bool {
+	if o == nil {
+		return false
+	}
+	o.endpointMu.RLock()
+	profile := o.clientProfile
+	o.endpointMu.RUnlock()
+	return strings.EqualFold(strings.TrimSpace(profile), "cli")
 }
 
 // SetAuthMode records the effective Antigravity auth_mode (for example
@@ -1018,10 +1042,10 @@ func NewAntigravityAuth(cfg *config.Config, httpClient *http.Client) *Antigravit
 		cfg = &config.Config{}
 	}
 	if httpClient != nil {
-		return &AntigravityAuth{httpClient: httpClient, platform: cfg.Antigravity.UserAgentPlatform}
+		return &AntigravityAuth{httpClient: httpClient, platform: cfg.Antigravity.UserAgentPlatform, clientProfile: cfg.Antigravity.ClientProfile}
 	}
 	return &AntigravityAuth{
-		httpClient: newAntigravityAuthHTTPClient(cfg), platform: cfg.Antigravity.UserAgentPlatform,
+		httpClient: newAntigravityAuthHTTPClient(cfg), platform: cfg.Antigravity.UserAgentPlatform, clientProfile: cfg.Antigravity.ClientProfile,
 	}
 }
 
@@ -1068,6 +1092,9 @@ func newAntigravityAuthHTTPClient(cfg *config.Config) *http.Client {
 }
 
 func (o *AntigravityAuth) shortUserAgent() string {
+	if o.isCLIClientProfile() {
+		return misc.AntigravityCLIUserAgentForPlatform(o.platform)
+	}
 	return misc.AntigravityUserAgentForPlatform(o.platform)
 }
 
@@ -1441,7 +1468,7 @@ func (o *AntigravityAuth) FetchLoginProject(ctx context.Context, accessToken str
 }
 
 func (o *AntigravityAuth) fetchProject(ctx context.Context, accessToken string, login bool) (LoginProject, error) {
-	loadResp, errLoad := o.doLoadCodeAssist(ctx, accessToken, "")
+	loadResp, errLoad := o.doLoadCodeAssist(ctx, accessToken, "", login)
 	if errLoad != nil {
 		return LoginProject{}, errLoad
 	}
@@ -1483,7 +1510,7 @@ func (o *AntigravityAuth) fetchProject(ctx context.Context, accessToken string, 
 
 	// Ask the API for paid-tier metadata bound to the discovered project.
 	if project.PaidTier == "" {
-		secondResp, errSecond := o.doLoadCodeAssist(ctx, accessToken, project.ID)
+		secondResp, errSecond := o.doLoadCodeAssist(ctx, accessToken, project.ID, login)
 		if errSecond != nil {
 			if login || (ctx != nil && ctx.Err() != nil) {
 				return LoginProject{}, errSecond
@@ -1567,10 +1594,14 @@ func extractAntigravityPaidTierID(loadResp map[string]any) string {
 	return ""
 }
 
-func (o *AntigravityAuth) doLoadCodeAssist(ctx context.Context, accessToken, cloudaicompanionProject string) (map[string]any, error) {
+func (o *AntigravityAuth) doLoadCodeAssist(ctx context.Context, accessToken, cloudaicompanionProject string, login bool) (map[string]any, error) {
 	// Keep initial project discovery independent of any dynamically selected endpoint.
+	// Login eligibility depends on FULL_ELIGIBILITY_CHECK (allowedTiers, which picks
+	// the onboarding tier); the CLI runtime loadCodeAssist body carries no mode, so
+	// omit it only for non-login discovery under the CLI profile.
 	req, errReq := (CloudCodeProbeRequest{
 		AccessToken: accessToken, UserAgent: o.shortUserAgent(), ProjectID: cloudaicompanionProject, AccountTrack: o.AccountTrack(),
+		OmitEligibilityMode: !login && o.isCLIClientProfile(),
 	}).NewRequest(ctx, LoadCodeAssistPath, "")
 	if errReq != nil {
 		return nil, fmt.Errorf("create request: %w", errReq)

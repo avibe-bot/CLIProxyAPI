@@ -3397,8 +3397,13 @@ func TestCodexWebsockets_SendErrorLogsSessionObject(t *testing.T) {
 	if !strings.Contains(logOutput, "session_object=ephemeral") {
 		t.Fatalf("expected session_object=ephemeral in log output, got: %s", logOutput)
 	}
-	if !strings.Contains(logOutput, "reason=send_error") {
-		t.Fatalf("expected reason=send_error in log output, got: %s", logOutput)
+	// Disconnect logs redact the reason, peer error, auth and URL; the session
+	// object kind and the failed flag remain.
+	if !strings.Contains(logOutput, "upstream disconnected session= session_object=ephemeral is_terminal=false failed=true") {
+		t.Fatalf("expected redacted disconnect log with failed=true, got: %s", logOutput)
+	}
+	if strings.Contains(logOutput, "reason=send_error") {
+		t.Fatalf("disconnect reason must stay redacted, got: %s", logOutput)
 	}
 }
 

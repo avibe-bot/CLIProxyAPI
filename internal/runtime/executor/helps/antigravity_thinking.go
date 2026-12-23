@@ -76,8 +76,14 @@ func (model AntigravityRequestModel) TranslationModelInfo(req cliproxyexecutor.R
 		}
 		return nil
 	}
-	ws := model.WebSearch
-	return &registry.ModelInfo{ID: model.ID, SupportsWebSearch: ws, NativeCapabilities: &registry.NativeCapabilities{WebSearch: &ws}}
+	if model.WebSearch || model.WebSearchExplicit {
+		ws := model.WebSearch
+		return &registry.ModelInfo{ID: model.ID, SupportsWebSearch: ws, NativeCapabilities: &registry.NativeCapabilities{WebSearch: &ws}}
+	}
+	// A selected thinking variant without explicit search capability is missing
+	// direct support, not a veto: let the translator fall back to the account
+	// web-search model.
+	return &registry.ModelInfo{ID: model.ID, SupportsWebSearch: false}
 }
 
 const minClaudeThinkingBudget int64 = 1024
@@ -232,6 +238,35 @@ func ApplyAntigravityRequestThinkingDoc(doc *ojson.Doc, req cliproxyexecutor.Req
 func ApplyAntigravityRequestThinkingDocContext(ctx context.Context, doc *ojson.Doc, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, model AntigravityRequestModel) error {
 	from := opts.SourceFormat.String()
 	level := strings.TrimSpace(string(model.Level))
+	if doc != nil && doc.Get("requestType").String() == "web_search" && model.ID != "" && model.ID != req.Model {
+		// The web-search request runs on a different execution model (the
+		// account web-search fallback): validate thinking against that model,
+		// not the requested one, so a level it does not support is normalized.
+		if from == "" {
+			from = "antigravity"
+		}
+		originalSource := opts.OriginalRequest
+		if len(originalSource) == 0 {
+			originalSource = req.Payload
+		}
+		// Carry the caller's thinking intent into the selected model: an
+		// explicit suffix on the requested model takes precedence, otherwise the
+		// captured request level (for example Claude output_config.effort).
+		execModel := strings.TrimSpace(model.ID)
+		if !thinking.ParseSuffix(execModel).HasSuffix {
+			if parsed := thinking.ParseSuffix(strings.TrimSpace(req.Model)); parsed.HasSuffix && parsed.RawSuffix != "" {
+				execModel += "(" + parsed.RawSuffix + ")"
+			} else if level != "" {
+				execModel += "(" + level + ")"
+			}
+		}
+		summary := translatedRequestSummaryConfigDoc(sdktranslator.Default(), doc, req.Payload, originalSource, execModel, from, "antigravity")
+		selectedInfo := registry.LookupModelInfo(strings.TrimSpace(model.ID), "antigravity")
+		if selectedInfo != nil {
+			return thinking.ApplyThinkingWithModelInfoAndSummaryDoc(doc, req.Payload, execModel, from, "antigravity", "antigravity", selectedInfo, summary)
+		}
+		return thinking.ApplyThinkingWithFallbackModelInfoAndSummaryDoc(doc, req.Payload, execModel, from, "antigravity", "antigravity", nil, summary)
+	}
 	effectiveLevel := ""
 	switch {
 	case model.MaxOutputTokens > 0 && level != "":

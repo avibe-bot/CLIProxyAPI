@@ -119,7 +119,12 @@ func applyPatchTestDeclaration(t *testing.T, protocol string, body []byte) {
 			t.Fatalf("missing patch format marker %q: %s", marker, tool.Raw)
 		}
 	}
-	if tool.Get(parameters+".properties.input.type").String() != "string" || tool.Get(parameters+".required.0").String() != "input" {
+	inputType := "string"
+	if protocol == "antigravity" {
+		// Antigravity Gemini tool parameters are protojson, so type names are upper-case.
+		inputType = "STRING"
+	}
+	if tool.Get(parameters+".properties.input.type").String() != inputType || tool.Get(parameters+".required.0").String() != "input" {
 		t.Fatalf("wrong standard input schema: %s", tool.Raw)
 	}
 	// Antigravity's existing schema sanitizer replaces additionalProperties with a description.

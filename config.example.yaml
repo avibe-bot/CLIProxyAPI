@@ -115,18 +115,18 @@ server:
     # (Go duration string with whole-second precision, minimum "1s", e.g. "24h", "168h", "720h"; default: "168h").
     # Applies to both persistent KV (local bbolt / Home KV) and in-memory fallback.
     thought-signature-ttl: "168h"
-    # Disk synchronization mode for local bbolt writes (default: "sync"):
+    # Disk synchronization mode for local bbolt writes (default: "periodic"):
+    # - "periodic": open bbolt with NoSync/NoFreelistSync, flush dirty writes via db.Sync every sync-interval
+    #   and on graceful shutdown (lowest fsync/CoW write amplification; corrupt kv.db files are quarantined and rebuilt on open).
     # - "sync": commit each write via its own fsync'd db.Update (strictest durability, highest fsync rate).
     # - "batch": coalesce concurrent writes via fsync'd db.Batch (crash-safe durability, fewer fsyncs under concurrency).
-    # - "periodic": open bbolt with NoSync/NoFreelistSync, flush dirty writes via db.Sync every sync-interval
-    #   and on graceful shutdown (lowest fsync/CoW write amplification; abrupt host crash/power loss may require deleting kv.db).
-    sync-mode: "sync"
+    sync-mode: "periodic"
     # Periodic db.Sync interval when sync-mode is "periodic" (Go duration string, minimum "100ms"; default: "5s").
     sync-interval: "5s"
-    # Skip redundant sliding-TTL rewrites (KVExpire and same-value CAS lease renewals) in local bbolt while
-    # remaining TTL is at or above this fraction of the requested TTL.
-    # Range: 0 (default: disabled, refresh on every hit) or (0, 1) (e.g. 0.5 skips rewrites until < 50% TTL remains).
-    ttl-refresh-threshold: 0
+    # Skip redundant sliding-TTL rewrites (KVExpire, same-value KVSet, and same-value CAS lease renewals)
+    # in local bbolt while remaining TTL is at or above this fraction of the requested TTL.
+    # Range: omitted/default 0.5 (skip rewrites while >= 50% TTL remains), explicit 0 (disabled, refresh on every hit), or (0, 1).
+    ttl-refresh-threshold: 0.5
 
 # Management API settings
 management:
@@ -1416,6 +1416,11 @@ oauth:
       # gzip-request-min-bytes: -1              # -1 disables compression; 0 considers every generation body
       # preserve-stream-usage-metadata: false   # preserve intermediate usage in upstream SSE frames
       # user-agent-platform: darwin/arm64       # host or an explicit Go OS/architecture pair
+      # client-profile: hub                      # upstream client family: hub (default) or cli (imitate agy)
+      # content-profile: off                     # off (default) or agy (CLI custom-agent prompt + MCP wrapper; requires client-profile: cli, Gemini only)
+      # agy-builtin-tools: omit                  # omit (default) or client (declare the four captured built-ins; downstream must answer)
+      # agy-mcp-server-name: tools               # generated MCP server name
+      # agy-tool-catalog: compact                # compact (default), off, or full
       # strict-hub-envelope: false              # generate session-scoped Hub request IDs
       # Set connection-pool.reuse-within-turn to true to reuse one connection across legs without cross-turn pooling.
       # Set connection-pool.share-with-probes to true to share an enabled credential pool with discovery.

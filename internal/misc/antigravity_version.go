@@ -247,6 +247,35 @@ func antigravityEffectiveVersion() string {
 	return version
 }
 
+// Antigravity CLI (agy) identity. Unlike the Hub desktop application, the CLI
+// identifies itself as antigravity/cli/<version>, reports os_type/arch platform
+// metadata and appends the OAuth auth method. Keep the version/CL pair in sync
+// with the agy release Avibe tracks; an explicit credential user_agent still
+// takes precedence over both profiles.
+const (
+	AntigravityCLIVersion    = "1.5.28"
+	AntigravityCLIChangelist = "1040625269"
+	AntigravityCLIAuthMethod = "consumer"
+)
+
+// AntigravityCLIUserAgent returns the User-Agent the Antigravity CLI sends on
+// generate, stream, token-count and model requests.
+func AntigravityCLIUserAgent() string { return AntigravityCLIUserAgentForPlatform("") }
+
+// AntigravityCLIUserAgentForPlatform is AntigravityCLIUserAgent with an
+// explicit host or Go OS/architecture pair, mirroring AntigravityUserAgentForPlatform.
+func AntigravityCLIUserAgentForPlatform(platform string) string {
+	platformLabel := "os_type=" + runtime.GOOS + "; arch=" + runtime.GOARCH
+	platform = strings.TrimSpace(platform)
+	if platform != "" && platform != "host" {
+		if osName, arch, ok := strings.Cut(platform, "/"); ok && osName != "" && arch != "" {
+			platformLabel = "os_type=" + osName + "; arch=" + arch
+		}
+	}
+	return fmt.Sprintf("antigravity/cli/%s (aidev_client; %s; cl=%s; auth_method=%s)",
+		AntigravityCLIVersion, platformLabel, AntigravityCLIChangelist, AntigravityCLIAuthMethod)
+}
+
 // AntigravityUserAgent returns the User-Agent string used by the Antigravity Hub family.
 func AntigravityUserAgent() string { return AntigravityUserAgentForPlatform("") }
 
@@ -310,16 +339,20 @@ func AntigravityOnboardUserUserAgent(userAgent string) string {
 func AntigravityVersionFromUserAgent(userAgent string) string {
 	base := antigravityBaseUserAgent(userAgent)
 	lower := strings.ToLower(base)
-	if strings.HasPrefix(lower, "antigravity/hub/") {
-		rest := base[len("antigravity/hub/"):]
-		if idx := strings.IndexAny(rest, " 	"); idx >= 0 {
-			rest = rest[:idx]
+	// Both the Hub and the CLI short forms carry the version as the first token
+	// after the client family: "antigravity/hub/<v>" and "antigravity/cli/<v>".
+	for _, family := range []string{"antigravity/hub/", "antigravity/cli/"} {
+		if strings.HasPrefix(lower, family) {
+			rest := base[len(family):]
+			if idx := strings.IndexAny(rest, " 	"); idx >= 0 {
+				rest = rest[:idx]
+			}
+			rest = strings.TrimSpace(rest)
+			if rest == "" {
+				return antigravityEffectiveVersion()
+			}
+			return rest
 		}
-		rest = strings.TrimSpace(rest)
-		if rest == "" {
-			return antigravityEffectiveVersion()
-		}
-		return rest
 	}
 	const legacyPrefix = "antigravity/"
 	if !strings.HasPrefix(lower, legacyPrefix) {

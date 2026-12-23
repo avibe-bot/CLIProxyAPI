@@ -23,6 +23,9 @@ type CloudCodeProbeRequest struct {
 	UserAgent    string
 	ProjectID    string
 	AccountTrack string
+	// OmitEligibilityMode leaves out the FULL_ELIGIBILITY_CHECK mode on
+	// loadCodeAssist, matching the CLI runtime body.
+	OmitEligibilityMode bool
 }
 
 // NewRequest builds a Cloud Code probe. An empty endpoint selects the daily
@@ -43,7 +46,9 @@ func (probe CloudCodeProbeRequest) NewRequest(ctx context.Context, path, endpoin
 		}
 	case LoadCodeAssistPath:
 		doc.Set("metadata.ideType", "ANTIGRAVITY")
-		doc.Set("mode", LoadCodeAssistModeFullEligibilityCheck)
+		if !probe.OmitEligibilityMode {
+			doc.Set("mode", LoadCodeAssistModeFullEligibilityCheck)
+		}
 		if project := NormalizeQuotaProjectID(probe.ProjectID); project != "" {
 			doc.Set("cloudaicompanionProject", project)
 		}

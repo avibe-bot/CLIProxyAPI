@@ -1,0 +1,83 @@
+name: upstream-sync
+
+# Keep the fork current with router-for-me/CLIProxyAPI.
+# - main: merge upstream main (merge, never rebase).
+# - release branches: open a PR when a newer upstream tag exists.
+# Conflicts fail the job; the branch is left untouched.
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-main:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Configure git
+        run: |
+          git config user.name "avibe-upstream-sync"
+          git config user.email "upstream-sync@avibe.bot"
+          git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git 2>/dev/null || true
+      - name: Merge upstream main
+        run: |
+          git fetch upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "main is current"
+            exit 0
+          fi
+          git merge --no-edit upstream/main
+          git push origin HEAD:main
+
+  release-pr:
+    needs: sync-main
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - branch: avibe/v8.1.12
+            base_tag: v8.1.12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 0
+      - name: Configure git
+        run: |
+          git config user.name "avibe-upstream-sync"
+          git config user.email "upstream-sync@avibe.bot"
+          git remote add upstream https://github.com/router-for-me/CLIProxyAPI.git 2>/dev/null || true
+      - name: Open upstream tag PR when needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BRANCH: ${{ matrix.branch }}
+          BASE_TAG: ${{ matrix.base_tag }}
+        run: |
+          git fetch upstream --tags
+          latest=$(git tag --sort=-v:refname --merged upstream/main \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+          if [ -z "$latest" ] || [ "$latest" = "$BASE_TAG" ]; then
+            echo "release branch is current with $BASE_TAG"
+            exit 0
+          fi
+          sync_branch="sync/upstream-${latest}"
+          if git ls-remote --exit-code --heads origin "$sync_branch" >/dev/null 2>&1; then
+            echo "$sync_branch already exists; leaving it for review"
+            exit 0
+          fi
+          git checkout -B "$sync_branch"
+          git merge --no-edit "$latest"
+          git push origin "$sync_branch"
+          gh pr create \
+            --base "$RELEASE_BRANCH" \
+            --head "$sync_branch" \
+            --title "chore: merge upstream ${latest} into ${RELEASE_BRANCH}" \
+            --body "Automated upstream sync from \`${latest}\`. Review conflicts, run the model-hub engine gates, and merge only after CI and review."

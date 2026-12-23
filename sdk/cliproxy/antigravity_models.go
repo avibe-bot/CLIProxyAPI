@@ -75,6 +75,7 @@ type antigravityCapabilityCacheEntry struct {
 	probeRevision              uint64
 	appliedRevision            uint64
 	appliedEpoch               uint64
+	familyListingSettings      familyListingSettings
 	persistedRevision          uint64
 	snapshotEnums              map[string]string
 	snapshotGroups             map[string]map[string]int
@@ -752,6 +753,8 @@ func resetAntigravityAICodeProbeCaches() {
 }
 
 type antigravityModelCapabilityHints struct {
+	pickerModelIDs        map[string]struct{}
+	familyCatalogObserved bool
 	catalogModels         map[string]sdkauth.AntigravityCatalogModel
 	unavailableModelIDs   map[string]struct{}
 	aicodeCatalogEndpoint string
@@ -803,6 +806,8 @@ func stripAntigravityAICodeMetadata(hints *antigravityModelCapabilityHints) {
 
 func (h antigravityModelCapabilityHints) clone() antigravityModelCapabilityHints {
 	return antigravityModelCapabilityHints{
+		pickerModelIDs:                               maps.Clone(h.pickerModelIDs),
+		familyCatalogObserved:                        h.familyCatalogObserved,
 		catalogModels:                                (sdkauth.AntigravityModelCapabilityHints{CatalogModels: h.catalogModels}).Clone().CatalogModels,
 		unavailableModelIDs:                          maps.Clone(h.unavailableModelIDs),
 		aicodeCatalogEndpoint:                        h.aicodeCatalogEndpoint,
@@ -857,10 +862,43 @@ func resolveAntigravityModelUserAgent(auth *coreauth.Auth, cfgs ...*config.Confi
 	if len(cfgs) > 0 && cfgs[0] != nil {
 		platform = cfgs[0].Antigravity.UserAgentPlatform
 	}
+	if ua := coreauth.AntigravityUserAgentOverride(auth, ""); ua != "" {
+		return ua
+	}
+	if len(cfgs) > 0 && cfgs[0] != nil && strings.EqualFold(strings.TrimSpace(cfgs[0].Antigravity.ClientProfile), "cli") {
+		// Catalog and capability probes are model requests: under the CLI
+		// profile they must carry the same identity as generate and stream.
+		if platform != "" {
+			return misc.AntigravityCLIUserAgentForPlatform(platform)
+		}
+		return misc.AntigravityCLIUserAgent()
+	}
 	if ua := coreauth.AntigravityUserAgentOverride(auth, platform); ua != "" {
 		return ua
 	}
 	return antigravityModelUserAgent()
+}
+
+// resolveAntigravityTokenUserAgent preserves the pre-CLI-profile token
+// acquisition identity; the model probe UA must not leak into OAuth refresh.
+// The old call forwarded a credential UA only when a platform was configured.
+func resolveAntigravityTokenUserAgent(auth *coreauth.Auth, cfg *config.Config) string {
+	if cfg == nil || cfg.Antigravity.UserAgentPlatform == "" {
+		return ""
+	}
+	if auth != nil {
+		if auth.Attributes != nil {
+			if ua := strings.TrimSpace(auth.Attributes["user_agent"]); ua != "" {
+				return misc.AntigravityRequestUserAgent(ua)
+			}
+		}
+		if auth.Metadata != nil {
+			if ua, ok := auth.Metadata["user_agent"].(string); ok && strings.TrimSpace(ua) != "" {
+				return misc.AntigravityRequestUserAgent(strings.TrimSpace(ua))
+			}
+		}
+	}
+	return misc.AntigravityUserAgentForPlatform(cfg.Antigravity.UserAgentPlatform)
 }
 
 func resolveAntigravityAICodeModeWithConfig(cfg *config.Config) string {
@@ -1643,6 +1681,8 @@ func (s *Service) fetchAntigravityModelCapabilityHints(ctx context.Context, auth
 
 func convertSDKCapabilityHints(hints sdkauth.AntigravityModelCapabilityHints) antigravityModelCapabilityHints {
 	return antigravityModelCapabilityHints{
+		pickerModelIDs:              hints.PickerModelIDs,
+		familyCatalogObserved:       hints.FamilyCatalogObserved,
 		catalogModels:               hints.CatalogModels,
 		unavailableModelIDs:         hints.UnavailableModelIDs,
 		aicodeCatalogEndpoint:       hints.AICodeCatalogEndpoint,
@@ -2310,10 +2350,7 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
 		return nil, nil, "", antigravityAICodeProbeScopeCooldown, antigravityAICodeLicenseNotAttempted
 	}
 
-	tokenUA := ""
-	if cfg != nil && cfg.Antigravity.UserAgentPlatform != "" {
-		tokenUA = userAgent
-	}
+	tokenUA := resolveAntigravityTokenUserAgent(auth, cfg)
 	aicodeToken, tokStatus, errTok := acquireAntigravityAICodeAccessTokenWithMetadata(ctx, credKey, refreshToken, proxyURL, auth.Metadata, tokenUA)
 	if errTok != nil || tokStatus != sdkauth.AntigravityProbeStatusSuccess || aicodeToken == "" {
 		switch tokStatus {
@@ -3561,6 +3598,9 @@ func (s *Service) applyAntigravityModelHints(ctx context.Context, auth *coreauth
 			if ok {
 				entry.appliedRevision = hints.revision
 				entry.appliedEpoch = appliedEpoch
+				if hints.familyCatalogObserved || hints.pickerModelIDs != nil {
+					entry.familyListingSettings = currentFamilyListingSettings(current, s.cfg)
+				}
 				antigravityCapabilityCache[expectedKey] = entry
 				authID := strings.TrimSpace(current.ID)
 				if authID != "" && !s.antigravityRegistrationFencedLocked(authID, current.RegistrationEpoch, current.Generation) {
