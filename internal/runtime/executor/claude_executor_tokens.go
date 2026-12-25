@@ -72,7 +72,7 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 	}
 	helps.NormalizeClaudeToolPropertyNamesDoc(doc)
 	sanitizeClaudeMessagesForClaudeUpstreamWithDebugDoc(ctx, doc, baseModel, helps.APIKeyModelIsCompat(req))
-	applyClaudePreservedThinkingBindingDoc(doc)
+	applyClaudePreservedThinkingBindingDoc(doc, e.claudeBetaHeaderCarries(auth, baseURL, opts.Headers, claudeThinkingBindingBeta))
 	stripPromptCacheOptionsDoc(doc)
 	finalize := helps.NewPayloadFinalizer(e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslatedForPayload, req, opts)
 	ctx = helps.WithPayloadFinalizer(ctx, finalize)
@@ -238,7 +238,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 	helps.NormalizeClaudeToolPropertyNamesDoc(doc)
 	sanitizeClaudeMessagesForClaudeUpstreamWithDebugDoc(ctx, doc, baseModel, helps.APIKeyModelIsCompat(req))
-	applyClaudePreservedThinkingBindingDoc(doc)
+	applyClaudePreservedThinkingBindingDoc(doc, e.claudeBetaHeaderCarries(auth, baseURL, incomingHeaders, claudeThinkingBindingBeta))
 	// Two different reasons converge on the same deletions, and they must stay
 	// separable.
 	//

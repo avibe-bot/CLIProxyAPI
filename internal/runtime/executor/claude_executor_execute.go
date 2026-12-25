@@ -280,7 +280,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	if claudeCompactionSummaryFromContext(ctx) {
 		finalizeClaudeCompactionSummaryBodyDoc(doc)
 	}
-	applyClaudePreservedThinkingBindingDoc(doc)
+	applyClaudePreservedThinkingBindingDoc(doc, e.claudeBetaHeaderCarries(auth, baseURL, incomingHeaders, claudeThinkingBindingBeta))
 	// Keep built-in cleanup before the final user payload rules.
 	stripEmptyAnthropicTextBlocksDoc(doc, baseURL)
 	stripPromptCacheOptionsDoc(doc)

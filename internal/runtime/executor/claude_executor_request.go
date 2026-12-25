@@ -435,7 +435,11 @@ func claudeMessagesHaveSignedThinkingBlock(messages ojson.Result) bool {
 // thinking blocks, default thinking.block_binding.prefix_mismatch_behavior to
 // drop_block so a prefix mismatch (client reconnect resending history, a
 // changed tools list, reconstructed server-tool blocks) drops the bound
-// blocks instead of failing the whole request with a 400. On preserved-thinking
+// blocks instead of failing the whole request with a 400. A request carrying
+// a thread object gets the same default by model and thinking type even
+// without signed blocks: a thread create sends full history while a thread
+// continue sends only the suffix, which cannot reconstruct the create's
+// binding, so the binding must not depend on history. On preserved-thinking
 // models, an omitted thinking field runs adaptive thinking and is equivalent to
 // {"type":"adaptive"}, so synthesize that adaptive thinking object unless
 // tool_choice forces tool use. A thinking object without a type and any
@@ -447,14 +451,14 @@ func applyClaudePreservedThinkingBinding(body []byte) []byte {
 		return body
 	}
 	doc := ojson.NewDoc(body)
-	if !applyClaudePreservedThinkingBindingDoc(doc) {
+	if !applyClaudePreservedThinkingBindingDoc(doc, true) {
 		return body
 	}
 	return doc.Bytes()
 }
 
-func applyClaudePreservedThinkingBindingDoc(doc *ojson.Doc) bool {
-	if doc == nil || doc.Len() == 0 {
+func applyClaudePreservedThinkingBindingDoc(doc *ojson.Doc, bindingBetaAllowed bool) bool {
+	if doc == nil || doc.Len() == 0 || !bindingBetaAllowed {
 		return false
 	}
 	model := doc.Get("model").String()
@@ -467,7 +471,7 @@ func applyClaudePreservedThinkingBindingDoc(doc *ojson.Doc) bool {
 			return false
 		}
 	}
-	if !claudeDocHasSignedThinkingBlock(doc) {
+	if !claudeDocHasSignedThinkingBlock(doc) && !doc.Get("thread").IsObject() {
 		return false
 	}
 	if !thinking.Exists() {
