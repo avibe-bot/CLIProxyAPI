@@ -451,14 +451,14 @@ func applyClaudePreservedThinkingBinding(body []byte) []byte {
 		return body
 	}
 	doc := ojson.NewDoc(body)
-	if !applyClaudePreservedThinkingBindingDoc(doc) {
+	if !applyClaudePreservedThinkingBindingDoc(doc, true) {
 		return body
 	}
 	return doc.Bytes()
 }
 
-func applyClaudePreservedThinkingBindingDoc(doc *ojson.Doc) bool {
-	if doc == nil || doc.Len() == 0 {
+func applyClaudePreservedThinkingBindingDoc(doc *ojson.Doc, bindingBetaAllowed bool) bool {
+	if doc == nil || doc.Len() == 0 || !bindingBetaAllowed {
 		return false
 	}
 	model := doc.Get("model").String()

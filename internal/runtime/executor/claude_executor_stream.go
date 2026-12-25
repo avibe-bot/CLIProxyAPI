@@ -274,7 +274,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		}
 	}
 	stripDefaultKimiClaudeCodeAttributionDoc(auth, url, fp.ProfileClaudeCodeCLI, doc)
-	applyClaudePreservedThinkingBindingDoc(doc)
+	applyClaudePreservedThinkingBindingDoc(doc, e.claudeBetaHeaderCarries(auth, baseURL, incomingHeaders, claudeThinkingBindingBeta))
 	// Keep built-in cleanup before the final user payload rules.
 	stripEmptyAnthropicTextBlocksDoc(doc, baseURL)
 	stripPromptCacheOptionsDoc(doc)

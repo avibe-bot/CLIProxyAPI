@@ -722,6 +722,55 @@ func (e *ClaudeExecutor) claudeBetaStripped(beta string) bool {
 	return false
 }
 
+// claudeBetaHeaderCarries reports whether the final Anthropic-Beta header will
+// carry beta after the operator's header defaults and a non-Anthropic
+// credential's custom Anthropic-Beta override. It assumes the engine adds beta
+// because the body requires it.
+func (e *ClaudeExecutor) claudeBetaHeaderCarries(auth *cliproxyauth.Auth, baseURL string, incomingHeaders http.Header, beta string) bool {
+	var hd config.ClaudeHeaderDefaults
+	if e != nil && e.cfg != nil {
+		hd = e.cfg.ClaudeHeaderDefaults
+	}
+	carried := true
+	for _, entry := range hd.AnthropicBetaStrip {
+		if strings.EqualFold(strings.TrimSpace(entry), beta) {
+			carried = false
+		}
+	}
+	for _, entry := range hd.AnthropicBetaAppend {
+		if strings.EqualFold(strings.TrimSpace(entry), beta) {
+			carried = true
+		}
+	}
+	firstParty := strings.TrimSpace(baseURL) == "" || isAnthropicUpstreamBase(baseURL)
+	if firstParty || auth == nil || len(auth.Attributes) == 0 {
+		return carried
+	}
+	betaAttrs := make(map[string]string)
+	for name, value := range auth.Attributes {
+		if strings.EqualFold(name, "header:Anthropic-Beta") {
+			betaAttrs[name] = value
+		}
+	}
+	if len(betaAttrs) == 0 {
+		return carried
+	}
+	probe := &http.Request{Header: make(http.Header)}
+	util.ApplyCustomHeadersFromAttrs(probe, betaAttrs, incomingHeaders)
+	values := helps.HeaderValuesCaseInsensitive(probe.Header, "Anthropic-Beta")
+	if len(values) == 0 {
+		return carried
+	}
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), beta) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (e *ClaudeExecutor) modelLevelCooling() bool {
 	return e != nil && e.cfg != nil && e.cfg.Claude.ModelLevelCooling
 }

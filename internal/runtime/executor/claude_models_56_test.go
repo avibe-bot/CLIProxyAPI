@@ -117,7 +117,7 @@ func TestClaude56ThinkingOnlyAdaptiveAcceptsBlockBinding(t *testing.T) {
 		} {
 			t.Run(model+"_"+tc.name, func(t *testing.T) {
 				doc := claude56SignedThinkingDoc(t, model, tc.thinking)
-				if got := applyClaudePreservedThinkingBindingDoc(doc); got != tc.wantBinding {
+				if got := applyClaudePreservedThinkingBindingDoc(doc, true); got != tc.wantBinding {
 					t.Fatalf("applyClaudePreservedThinkingBindingDoc() = %t, want %t; body=%s", got, tc.wantBinding, doc.String())
 				}
 				if !tc.wantBinding {
