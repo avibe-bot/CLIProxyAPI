@@ -733,12 +733,12 @@ func (e *ClaudeExecutor) claudeBetaHeaderCarries(auth *cliproxyauth.Auth, baseUR
 	}
 	carried := true
 	for _, entry := range hd.AnthropicBetaStrip {
-		if strings.EqualFold(strings.TrimSpace(entry), beta) {
+		if strings.TrimSpace(entry) == beta {
 			carried = false
 		}
 	}
 	for _, entry := range hd.AnthropicBetaAppend {
-		if strings.EqualFold(strings.TrimSpace(entry), beta) {
+		if strings.TrimSpace(entry) == beta {
 			carried = true
 		}
 	}
@@ -763,7 +763,7 @@ func (e *ClaudeExecutor) claudeBetaHeaderCarries(auth *cliproxyauth.Auth, baseUR
 	}
 	for _, value := range values {
 		for _, part := range strings.Split(value, ",") {
-			if strings.EqualFold(strings.TrimSpace(part), beta) {
+			if strings.TrimSpace(part) == beta {
 				return true
 			}
 		}

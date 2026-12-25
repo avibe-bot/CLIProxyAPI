@@ -231,6 +231,14 @@ func TestClaudeExecutorThreadThinkingBindingSkippedWhenBetaBlocked(t *testing.T)
 			attrs: map[string]string{"api_key": "key-thread-custom", "base_url": "https://gateway.example.com", "header:Anthropic-Beta": customBeta},
 		},
 		{
+			name: "operator_beta_strip_uppercase_keeps_binding",
+			cfg: &config.Config{ClaudeHeaderDefaults: config.ClaudeHeaderDefaults{
+				AnthropicBetaStrip: []string{strings.ToUpper(claudeThinkingBindingBeta)},
+			}},
+			attrs:  map[string]string{"api_key": "key-thread-strip-upper"},
+			expect: true,
+		},
+		{
 			name: "operator_beta_append_restores_binding",
 			cfg: &config.Config{ClaudeHeaderDefaults: config.ClaudeHeaderDefaults{
 				AnthropicBetaStrip:  []string{claudeThinkingBindingBeta},
