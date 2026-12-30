@@ -551,3 +551,42 @@ func BenchmarkSanitizeOpenAIResponsesReasoningEncryptedContentLargeNoopPayload(b
 		benchmarkSanitizeOpenAIResponsesReasoningOutput = sanitizeOpenAIResponsesReasoningEncryptedContent(context.Background(), "benchmark", body)
 	}
 }
+
+// A relay that serves another model family gets that model's clear reasoning back as it was sent.
+// OpenAI's own hosts, GPT targets, unknown hosts and every item with a summary, ciphertext or other
+// content keep the rule that empties reasoning.content.
+func TestSanitizeOpenAIResponsesReasoningKeepsPlainReasoningForRelays(t *testing.T) {
+	const plain = `{"id":"rs_1","type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"step one"},{"type":"reasoning_text","text":"step two"}]}`
+	for _, tc := range []struct {
+		name, item, model, baseURL string
+		keep                       bool
+	}{
+		{"deepseek on a relay", plain, "deepseek-v4", "https://relay.example/v1", true},
+		{"glm without a summary key", `{"type":"reasoning","content":[{"type":"reasoning_text","text":"step one"}]}`, "glm-5", "https://relay.example/v1", true},
+		{"gpt on a relay", plain, "gpt-6.3", "https://relay.example/v1", false},
+		{"namespaced gpt on a relay", plain, "openai/gpt-6.3", "https://relay.example/v1", false},
+		{"openai host", plain, "deepseek-v4", "https://api.openai.com/v1", false},
+		{"chatgpt host", plain, "deepseek-v4", "https://chatgpt.com/backend-api/codex", false},
+		{"azure host", plain, "my-deployment", "https://example.openai.azure.com/openai/v1", false},
+		{"look-alike host is a relay", plain, "deepseek-v4", "https://notopenai.com/v1", true},
+		{"unknown host", plain, "deepseek-v4", "", false},
+		{"with a summary", `{"type":"reasoning","summary":[{"type":"summary_text","text":"short"}],"content":[{"type":"reasoning_text","text":"step one"}]}`, "deepseek-v4", "https://relay.example/v1", false},
+		{"with null ciphertext", `{"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"step one"}],"encrypted_content":null}`, "deepseek-v4", "https://relay.example/v1", false},
+		{"with other content", `{"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"step one"},{"type":"output_text","text":"x"}]}`, "deepseek-v4", "https://relay.example/v1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"store":false,"input":[` + tc.item + `]}`)
+			got := sanitizeOpenAIResponsesReasoningEncryptedContentWithCompatModelAndBaseURL(context.Background(), "test", body, false, tc.model, tc.baseURL)
+			if !tc.keep {
+				assertEmptyReasoningContent(t, got, "input.0.content")
+				return
+			}
+			if want := ojson.Get(tc.item, "content").Raw; ojson.GetBytes(got, "input.0.content").Raw != want {
+				t.Fatalf("content changed: %s", got)
+			}
+			if len(ojson.GetBytes(got, "input.0.summary").Array()) != 0 || ojson.GetBytes(got, "input.0.id").Exists() {
+				t.Fatalf("summary added or orphan id kept: %s", got)
+			}
+		})
+	}
+}
