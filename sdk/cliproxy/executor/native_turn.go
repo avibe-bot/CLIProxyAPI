@@ -28,6 +28,7 @@ type NativeTurn struct {
 	terminal, responseID                              string
 	failure                                           *NativeUpstreamError
 	bytes                                             int
+	cacheID                                           string
 }
 type nativeIdentity struct {
 	ID, Index, Model, Account string
@@ -36,7 +37,25 @@ type nativeIdentity struct {
 type nativeTurnKey struct{}
 
 func NewNativeTurn(index, parent, event string, prior *NativeTurn) *NativeTurn {
-	return &NativeTurn{ExpectedIndex: index, Parent: parent, EventID: event, prior: prior}
+	t := &NativeTurn{ExpectedIndex: index, Parent: parent, EventID: event, prior: prior}
+	if prior != nil {
+		prior.mu.Lock()
+		t.cacheID = prior.cacheID
+		prior.mu.Unlock()
+	}
+	return t
+}
+
+// CacheID is the prompt cache identity of this connection's chain. The first create carries the whole
+// conversation and names it as an HTTP request would, so that a new connection, or HTTP, finds what the
+// provider already has. A later create carries only what is new and keeps the first one's.
+func (t *NativeTurn) CacheID(first func() string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.cacheID == "" && t.Parent == "" {
+		t.cacheID = first()
+	}
+	return t.cacheID
 }
 func WithNativeTurn(ctx context.Context, t *NativeTurn) context.Context {
 	return context.WithValue(ctx, nativeTurnKey{}, t)
