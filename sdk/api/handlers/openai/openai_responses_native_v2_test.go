@@ -23,7 +23,7 @@ import (
 )
 
 func TestNativeV2Wire(t *testing.T) {
-	for _, mode := range []string{"text", "tool", "before", "wrong-id", "duplicate", "foreign", "peer-close", "transport-lost", "parent-lost", "ready-only"} {
+	for _, mode := range []string{"text", "tool", "before", "wrong-id", "duplicate", "foreign", "peer-close", "transport-lost", "parent-lost", "relay-notices", "ready-only"} {
 		t.Run(mode, func(t *testing.T) {
 			negative := mode == "foreign"
 			prefix, model, routed := "a", "sample", "a/sample"
@@ -116,6 +116,15 @@ func TestNativeV2Wire(t *testing.T) {
 					if mode == "before" {
 						_ = c.WriteJSON(conflict)
 					}
+					// Seen on a ChatGPT-backed relay on 2026-12-30, in this order.
+					notice := func(kinds ...string) {
+						for _, kind := range kinds {
+							if mode == "relay-notices" {
+								_ = c.WriteJSON(map[string]any{"type": kind, "response_id": id})
+							}
+						}
+					}
+					notice("codex.rate_limits", "codex.response.metadata")
 					_ = c.WriteJSON(map[string]any{"type": "response.created", "response": response})
 					if mode == "duplicate" {
 						_ = c.WriteJSON(map[string]any{"type": "response.created", "response": response})
@@ -126,6 +135,7 @@ func TestNativeV2Wire(t *testing.T) {
 					}
 					response["status"] = "completed"
 					response["output"] = []any{}
+					notice("response.metadata", "responsesapi.websocket_timing")
 					if mode == "text" {
 						itemID := fmt.Sprintf("msg_%d", i)
 						item := map[string]any{"type": "message", "id": itemID, "status": "in_progress", "role": "assistant", "content": []any{}}
@@ -145,6 +155,7 @@ func TestNativeV2Wire(t *testing.T) {
 						response["output"] = []any{item}
 					}
 					_ = c.WriteJSON(map[string]any{"type": "response.completed", "response": response})
+					notice("codex.rate_limits") // between two turns
 				}
 			}))
 			defer peer.Close()
@@ -204,6 +215,9 @@ func TestNativeV2Wire(t *testing.T) {
 					}
 					if v["type"] == "native.event" {
 						e, _ := v["event"].(map[string]any)
+						if kind, _ := e["type"].(string); strings.HasPrefix(kind, "codex.") || strings.HasPrefix(kind, "responsesapi.") || kind == "response.metadata" {
+							t.Fatal("notice passed on as part of the answer")
+						}
 						if e["delta"] == "out-of-window" {
 							t.Fatal("foreign output leaked")
 						}
