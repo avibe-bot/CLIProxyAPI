@@ -3,6 +3,7 @@ package executor
 import (
 	"sync"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
@@ -40,10 +41,27 @@ func (s *codexWebsocketSession) claimNative(conn *websocket.Conn, ch chan codexW
 	return true
 }
 
+// nativeProviderNotice recognizes what a ChatGPT-backed relay says about itself between the events of an
+// answer, or after it: limits, headers, timings, moderation flags. It is no part of any response, so it
+// neither begins one nor counts as a foreign frame.
+func nativeProviderNotice(payload []byte) bool {
+	if ojson.GetBytesNoCopy(payload, "response").Exists() || ojson.GetBytesNoCopy(payload, "error").Exists() {
+		return false
+	}
+	switch ojson.GetBytesNoCopy(payload, "type").String() {
+	case "codex.rate_limits", "codex.response.metadata", "response.metadata", "responsesapi.websocket_timing", "keepalive":
+		return true
+	}
+	return false
+}
+
 func (e *CodexWebsocketsExecutor) readNativeProvider(s *codexWebsocketSession, r *nativeProviderReader) {
 	for {
 		extendCodexWebsocketReadDeadline(r.conn)
 		typ, payload, err := r.conn.ReadMessage()
+		if err == nil && typ == websocket.TextMessage && nativeProviderNotice(payload) {
+			continue
+		}
 		r.mu.Lock()
 		t, ch, done := r.turn, r.ch, r.done
 		s.connMu.Lock()
