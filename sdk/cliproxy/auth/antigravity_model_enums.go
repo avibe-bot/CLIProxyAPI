@@ -1005,6 +1005,26 @@ func AntigravityUserAgentOverride(auth *Auth, platform string) string {
 	return ""
 }
 
+// AntigravityModelUserAgentOverride resolves the User-Agent override of model
+// requests and catalog probes: the credential's own value, then the configured
+// client profile, then the platform. The probe that saves a catalog and the
+// reader that restores it after a restart both ask here, otherwise the saved
+// catalog never matches its route. An empty result uses the host's current
+// client version.
+func AntigravityModelUserAgentOverride(auth *Auth, cfg *config.Config) string {
+	if ua := AntigravityUserAgentOverride(auth, ""); ua != "" || cfg == nil {
+		return ua
+	}
+	platform := cfg.Antigravity.UserAgentPlatform
+	if strings.EqualFold(strings.TrimSpace(cfg.Antigravity.ClientProfile), "cli") {
+		if platform != "" {
+			return misc.AntigravityCLIUserAgentForPlatform(platform)
+		}
+		return misc.AntigravityCLIUserAgent()
+	}
+	return AntigravityUserAgentOverride(auth, platform)
+}
+
 // ResolveAntigravityUserAgent returns the effective User-Agent for probes and cache keys.
 func ResolveAntigravityUserAgent(auth *Auth, platform string) string {
 	if ua := AntigravityUserAgentOverride(auth, platform); ua != "" {
@@ -1189,14 +1209,14 @@ func AntigravityProbeRoute(auth *Auth, proxy, ua, mode, fallback string) (route,
 
 func antigravityPersistedCatalogRoute(auth *Auth, cfg *config.Config) (route, endpoint string) {
 	proxy := strings.TrimSpace(auth.ProxyURL)
-	var platform string
-	if cfg != nil {
-		platform = cfg.Antigravity.UserAgentPlatform
-		if proxy == "" {
-			proxy = strings.TrimSpace(cfg.ProxyURL)
-		}
+	if proxy == "" && cfg != nil {
+		proxy = strings.TrimSpace(cfg.ProxyURL)
 	}
-	return AntigravityProbeRoute(auth, proxy, ResolveAntigravityUserAgent(auth, platform), resolveAntigravityAICodeModeForSnapshot(cfg), "")
+	userAgent := AntigravityModelUserAgentOverride(auth, cfg)
+	if userAgent == "" {
+		userAgent = misc.AntigravityUserAgent()
+	}
+	return AntigravityProbeRoute(auth, proxy, userAgent, resolveAntigravityAICodeModeForSnapshot(cfg), "")
 }
 
 // AntigravitySnapshotRouteFingerprint computes the canonical route fingerprint for
