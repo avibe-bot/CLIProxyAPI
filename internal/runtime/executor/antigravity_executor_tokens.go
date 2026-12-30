@@ -71,6 +71,33 @@ func (e *AntigravityExecutor) CountTokens(ctx context.Context, auth *cliproxyaut
 	}
 	ensureAntigravityGeminiLeadingUserContentDoc(selection.ID, doc)
 
+	// Count what generation sends. The content profile renders the system
+	// prompt, wraps user contents and replaces the tool declarations, so a
+	// count of the unrewritten request would be wrong by the size of that
+	// envelope. The tool profile is read first, while the caller's
+	// declarations are still on the document.
+	var (
+		agyOpts    helps.AntigravityAGYToolProfileOptions
+		agyProfile *helps.AntigravityAGYToolProfile
+	)
+	// Sanitize the caller's declarations before the profile reads them, as
+	// generation does. With the full tool catalog the profile renders parameter
+	// schemas into the system prompt, so counting has to embed the same
+	// cleaned schema generation sends; the later cleanup cannot reach schema
+	// text already embedded there.
+	sanitizeAntigravityRequestSchemasForModelIfNeededDoc(selection.ID, doc)
+	// Decide on the effective request type, as generation does: a missing or
+	// blank type defaults by model and client profile, so the raw field alone
+	// would count a different envelope. The count request keeps the caller's
+	// own requestType.
+	isImageModel, reqType := antigravityEffectiveRequestType(doc, selection.ID, antigravityCLIProfileActive(auth, e.cfg))
+	if !isImageModel && isAntigravityAgentRequestType(reqType) && !prepared.officialGeminiWebSearch {
+		agyOpts, agyProfile = e.antigravityAGYProfileFromDoc(doc, selection.ID)
+	}
+	if agyProfile != nil {
+		e.applyAntigravityAGYContentProfileDoc(ctx, doc, agyOpts, agyProfile)
+	}
+
 	if selection.MaxOutputTokens > 0 {
 		_ = doc.Set("request.model", formatAntigravityCountTokensModel(selection.ID))
 		_, isClaudeModel := antigravitySchemaSanitizationFlags(selection.ID)

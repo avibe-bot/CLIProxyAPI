@@ -91,6 +91,38 @@ func antigravityRequestOptionsFromContext(ctx context.Context) antigravityReques
 	return v
 }
 
+// antigravityAGYProfileFromDoc collects the AGY tool profile from the request
+// before its tool declarations are rewritten. It returns a nil profile when the
+// content profile is off or the model is not a Gemini-family model.
+func (e *AntigravityExecutor) antigravityAGYProfileFromDoc(doc *ojson.Doc, modelID string) (helps.AntigravityAGYToolProfileOptions, *helps.AntigravityAGYToolProfile) {
+	if !antigravityContentProfileIsAGY(e.cfg) || !strings.Contains(strings.ToLower(modelID), "gemini") {
+		return helps.AntigravityAGYToolProfileOptions{}, nil
+	}
+	opts := helps.AntigravityAGYToolProfileOptions{
+		IncludeBuiltins: strings.EqualFold(strings.TrimSpace(e.cfg.Antigravity.AGYBuiltinTools), "client"),
+		ServerName:      e.cfg.Antigravity.AGYMCPServerName,
+		CatalogMode:     e.cfg.Antigravity.AGYToolCatalog,
+	}
+	profile := helps.AntigravityAGYToolProfileFromDoc(doc, opts)
+	return opts, &profile
+}
+
+// applyAntigravityAGYContentProfileDoc rewrites history, contents, tool
+// declarations and the system prompt into the AGY custom-agent shape. It is
+// shared by generation and token counting so both send the same content. A
+// public compaction request summarizes the conversation itself and must stay
+// free of callable tools: without declarations the earlier tool-execution
+// disable is a no-op, so injecting the MCP wrapper would leave declarations
+// without mode NONE and the compaction validator would reject the request.
+func (e *AntigravityExecutor) applyAntigravityAGYContentProfileDoc(ctx context.Context, doc *ojson.Doc, opts helps.AntigravityAGYToolProfileOptions, profile *helps.AntigravityAGYToolProfile) {
+	_ = helps.ApplyAntigravityAGYHistoryDoc(doc, opts.ServerName, profile.Tools)
+	_ = helps.ApplyAntigravityAGYContentsDoc(doc)
+	if !isAntigravityPublicCompaction(ctx) {
+		_ = helps.ApplyAntigravityAGYBuiltinToolsDoc(doc, opts.IncludeBuiltins)
+	}
+	_ = helps.ApplyAntigravityAGYSystemPromptDocWithSuffix(doc, profile.Servers, helps.AntigravityAGYToolPromptSuffix(*profile))
+}
+
 func isAntigravityAgentRequestType(reqType string) bool {
 	switch strings.TrimSpace(reqType) {
 	case "agent", "custom_agent":
@@ -247,6 +279,12 @@ func (e *AntigravityExecutor) prepareAntigravityRequest(ctx context.Context, aut
 			}
 			prepared.translated = translated.Body
 			prepared.originalTranslated = append([]byte(nil), translated.Body...)
+			// Generation sends a search-only request in its own shape, without the
+			// agent content profile; counting must not add that profile either.
+			prepared.officialGeminiWebSearch = false
+			if from == sdktranslator.FormatGemini && antigravityGeminiModelSearchCapable(credential, model.ID) {
+				_, prepared.officialGeminiWebSearch = antigravityGeminiHostedExecutorSearchQuery(source)
+			}
 			return resolveWebSearchExecutionModel(credential)
 		}
 		var errTranslate error
@@ -1017,15 +1055,9 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 		if antigravityRequestNeedsSchemaSanitizationDoc(doc) {
 			sanitizeAntigravityRequestSchemasForModelDoc(doc, useAntigravitySchema, isClaudeModel)
 		}
-		if isAgent && antigravityContentProfileIsAGY(e.cfg) && strings.Contains(strings.ToLower(selection.ID), "gemini") {
-			agyToolOpts = helps.AntigravityAGYToolProfileOptions{
-				IncludeBuiltins: strings.EqualFold(strings.TrimSpace(e.cfg.Antigravity.AGYBuiltinTools), "client"),
-				ServerName:      e.cfg.Antigravity.AGYMCPServerName,
-				CatalogMode:     e.cfg.Antigravity.AGYToolCatalog,
-			}
-			profile := helps.AntigravityAGYToolProfileFromDoc(doc, agyToolOpts)
-			agyToolProfile = &profile
-			agyProfileActive = true
+		if isAgent {
+			agyToolOpts, agyToolProfile = e.antigravityAGYProfileFromDoc(doc, selection.ID)
+			agyProfileActive = agyToolProfile != nil
 		}
 		if isAntigravityPublicCompaction(ctx) {
 			disableAntigravityPublicCompactionToolExecutionDoc(doc)
@@ -1057,10 +1089,7 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
 
 	applyAntigravityNativeSignatureReplayIfNeededDoc(modelName, doc)
 	if agyProfileActive && agyToolProfile != nil {
-		_ = helps.ApplyAntigravityAGYHistoryDoc(doc, agyToolOpts.ServerName, agyToolProfile.Tools)
-		_ = helps.ApplyAntigravityAGYContentsDoc(doc)
-		_ = helps.ApplyAntigravityAGYBuiltinToolsDoc(doc, agyToolOpts.IncludeBuiltins)
-		_ = helps.ApplyAntigravityAGYSystemPromptDocWithSuffix(doc, agyToolProfile.Servers, helps.AntigravityAGYToolPromptSuffix(*agyToolProfile))
+		e.applyAntigravityAGYContentProfileDoc(ctx, doc, agyToolOpts, agyToolProfile)
 	}
 	if reqOpts.nativeSafetyCategories {
 		if errSafety := helps.NormalizeAntigravityNativeSafetySettingsDoc(doc); errSafety != nil {
@@ -2307,6 +2336,65 @@ func antigravitySignatureCacheScope(auth *cliproxyauth.Auth) string {
 	return scope
 }
 
+// antigravityEffectiveRequestType reports whether the model is an image model
+// and which request type a request runs as, without changing the document. A
+// missing or blank type defaults by model and client profile, the snake_case
+// alias stands in for a missing or blank camelCase value, and an unknown or
+// non-string value yields an empty type. Generation and token counting both ask
+// here, so the two agree on whether a request is an agent request.
+func antigravityEffectiveRequestType(doc *ojson.Doc, modelName string, cliClientProfile bool) (isImageModel bool, reqType string) {
+	isImageModel = strings.Contains(strings.ToLower(modelName), "image")
+	isBlank := func(value ojson.Result) bool {
+		return value.Type == ojson.String && strings.TrimSpace(value.Str) == ""
+	}
+	value := doc.Get("requestType")
+	if alias := doc.Get("request_type"); alias.Exists() &&
+		(!value.Exists() || (isBlank(value) && alias.Type == ojson.String && !isBlank(alias))) {
+		value = alias
+	}
+	if !value.Exists() || isBlank(value) {
+		switch {
+		case isImageModel:
+			return true, "image_gen"
+		case cliClientProfile:
+			return false, "custom_agent"
+		default:
+			return false, "agent"
+		}
+	}
+	if value.Type != ojson.String {
+		log.Warnf("antigravity executor: invalid non-string requestType type=%s", value.Type.String())
+		return isImageModel, ""
+	}
+	reqType = strings.TrimSpace(value.Str)
+	if reqType != "image_gen" && reqType != "web_search" && !isValidAntigravityRequestType(reqType) {
+		log.Warnf("antigravity executor: unknown requestType: %q", reqType)
+		return isImageModel, ""
+	}
+	return isImageModel, reqType
+}
+
+// normalizeAntigravityRequestTypeDoc writes the effective request type as the
+// only spelling on the document, or removes it when there is none.
+func normalizeAntigravityRequestTypeDoc(doc *ojson.Doc, modelName string, cliClientProfile bool) (isImageModel bool, reqType string) {
+	isImageModel, reqType = antigravityEffectiveRequestType(doc, modelName, cliClientProfile)
+	deleteAll := func(key string) {
+		for doc.Get(key).Exists() {
+			beforeLen := doc.Len()
+			if errDel := doc.Delete(key); errDel != nil || doc.Len() >= beforeLen {
+				break
+			}
+		}
+	}
+	deleteAll("request_type")
+	if reqType == "" {
+		deleteAll("requestType")
+		return isImageModel, reqType
+	}
+	helps.SetStringIfDifferentDoc(doc, "requestType", reqType)
+	return isImageModel, reqType
+}
+
 // geminiToAntigravityDocForAuth builds the upstream envelope and reports whether
 // it used the agent protocol.
 func geminiToAntigravityDocForAuth(doc *ojson.Doc, selection cliproxyauth.AntigravityModelSelection, projectID string, auth *cliproxyauth.Auth, derivedSessionIDs ...string) bool {
@@ -2330,68 +2418,7 @@ func geminiToAntigravityDocForAuthWithClientProfile(doc *ojson.Doc, selection cl
 	helps.SetStringIfDifferentDoc(doc, "model", modelName)
 	helps.SetStringIfDifferentDoc(doc, "userAgent", "antigravity")
 
-	isImageModel := strings.Contains(strings.ToLower(modelName), "image")
-	deleteAllRequestTypes := func() {
-		for _, key := range []string{"requestType", "request_type"} {
-			for doc.Get(key).Exists() {
-				beforeLen := doc.Len()
-				if errDel := doc.Delete(key); errDel != nil || doc.Len() >= beforeLen {
-					break
-				}
-			}
-		}
-	}
-	reqTypeRes := doc.Get("requestType")
-	if snakeReqType := doc.Get("request_type"); snakeReqType.Exists() {
-		if !reqTypeRes.Exists() ||
-			(reqTypeRes.Type == ojson.String && strings.TrimSpace(reqTypeRes.Str) == "" &&
-				snakeReqType.Type == ojson.String && strings.TrimSpace(snakeReqType.Str) != "") {
-			if snakeReqType.Raw != "" {
-				_ = doc.SetRawBytes("requestType", []byte(snakeReqType.Raw))
-				reqTypeRes = doc.Get("requestType")
-			}
-		}
-		for doc.Get("request_type").Exists() {
-			beforeLen := doc.Len()
-			if errDel := doc.Delete("request_type"); errDel != nil || doc.Len() >= beforeLen {
-				break
-			}
-		}
-	}
-	reqType := ""
-	switch {
-	case !reqTypeRes.Exists() || (reqTypeRes.Type == ojson.String && strings.TrimSpace(reqTypeRes.Str) == ""):
-		if isImageModel {
-			reqType = "image_gen"
-		} else if cliClientProfile {
-			// The Antigravity CLI runs a custom agent: its request type is
-			// custom_agent, and requestId uses the same prefix.
-			reqType = "custom_agent"
-		} else {
-			reqType = "agent"
-		}
-		if reqTypeRes.Exists() {
-			deleteAllRequestTypes()
-		}
-		_ = doc.Set("requestType", reqType)
-	case reqTypeRes.Type != ojson.String:
-		log.Warnf("antigravity executor: invalid non-string requestType type=%s", reqTypeRes.Type.String())
-		deleteAllRequestTypes()
-		reqType = ""
-	default:
-		reqType = strings.TrimSpace(reqTypeRes.Str)
-		validReqType := reqType == "image_gen" || reqType == "web_search" || isValidAntigravityRequestType(reqType)
-		if validReqType {
-			if reqTypeRes.Str != reqType {
-				deleteAllRequestTypes()
-				_ = doc.Set("requestType", reqType)
-			}
-		} else {
-			log.Warnf("antigravity executor: unknown requestType: %q", reqType)
-			deleteAllRequestTypes()
-			reqType = ""
-		}
-	}
+	isImageModel, reqType := normalizeAntigravityRequestTypeDoc(doc, selection.ID, cliClientProfile)
 	helps.CanonicalizeAntigravityLabelsDoc(doc)
 	helps.ScrubAntigravityForbiddenLabelsDoc(doc)
 	if !isImageModel && reqType == "agent" && helps.ShouldPromoteAntigravitySubagentRequestTypeDoc(doc) {
