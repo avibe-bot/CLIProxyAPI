@@ -10,6 +10,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	cliproxysession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
+	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
 // DerivedSessionID returns the first context-derived session identity in metadata order.
@@ -25,6 +26,16 @@ func DerivedSessionID(metadataSets ...map[string]any) string {
 // DerivedSessionUUID maps a derived session identity to a provider-scoped stable UUID.
 func DerivedSessionUUID(provider string, metadataSets ...map[string]any) string {
 	return stableProviderSessionUUID(provider, "derived-session", DerivedSessionID(metadataSets...))
+}
+
+// ConversationUUID derives the identity DerivedSessionUUID gives the same conversation over HTTP, for a request
+// whose metadata names an execution session and therefore carries no derived identity.
+func ConversationUUID(ctx context.Context, provider string, format sdktranslator.Format, payload []byte, metadata map[string]any) string {
+	caller := metadataString(metadata, cliproxyexecutor.CallerScopeMetadataKey)
+	if caller == "" {
+		caller = cliproxysession.CallerScope(APIKeyFromContext(ctx))
+	}
+	return stableProviderSessionUUID(provider, "derived-session", cliproxysession.DeriveID(format, payload, caller))
 }
 
 // ProviderSessionUUID prefers a long-lived execution session and falls back to the derived identity.

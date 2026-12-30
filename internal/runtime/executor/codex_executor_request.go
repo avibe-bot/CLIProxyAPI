@@ -269,6 +269,12 @@ func codexPromptCacheID(ctx context.Context, from sdktranslator.Format, req clip
 			return strings.Clone(key), nil
 		}
 	}
+	if native := cliproxyexecutor.NativeTurnFrom(ctx); native != nil {
+		// The execution session of this road is one connection, not the conversation.
+		if id := native.CacheID(func() string { return helps.ConversationUUID(ctx, "codex", from, req.Payload, req.Metadata) }); id != "" {
+			return id, nil
+		}
+	}
 	if sessionID := helps.ProviderSessionUUID("codex", req.Metadata); sessionID != "" {
 		return sessionID, nil
 	}

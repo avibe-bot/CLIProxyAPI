@@ -219,3 +219,20 @@ func TestNativeTurnNotBegun(t *testing.T) {
 		})
 	}
 }
+
+// The first create of a connection names the conversation. A continuation carries only what is new,
+// so it keeps that name instead of deriving another one.
+func TestNativeTurnKeepsTheCacheIDOfItsConnection(t *testing.T) {
+	first := NewNativeTurn("index", "", "one", nil)
+	if got := first.CacheID(func() string { return "conversation" }); got != "conversation" {
+		t.Fatalf("first create named %q", got)
+	}
+	next := NewNativeTurn("index", "resp_1", "two", first)
+	if got := next.CacheID(func() string { t.Fatal("derived from a delta"); return "" }); got != "conversation" {
+		t.Fatalf("continuation named %q", got)
+	}
+	unnamed := NewNativeTurn("index", "resp_1", "three", NewNativeTurn("index", "", "zero", nil))
+	if got := unnamed.CacheID(func() string { t.Fatal("derived from a delta"); return "" }); got != "" {
+		t.Fatalf("unnamed connection named %q", got)
+	}
+}
