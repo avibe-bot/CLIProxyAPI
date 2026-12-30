@@ -80,6 +80,49 @@ func promoteOpenAIResponsesReasoningTextToSummaryDoc(itemDoc *ojson.Doc, content
 	return itemDoc.SetRawBytes("summary", []byte(b.String()))
 }
 
+// acceptsPlainReasoningReplay reports whether the upstream may get a model's clear reasoning back in
+// the shape it sent it. OpenAI refuses a non-empty reasoning.content, while a relay serving another
+// model family (DeepSeek, GLM) can refuse a tool continuation that lacks it. An unknown host or a GPT
+// target keeps the OpenAI rule.
+func acceptsPlainReasoningReplay(targetProvider signature.SignatureProvider, baseURL string) bool {
+	if targetProvider == signature.SignatureProviderGPT {
+		return false
+	}
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return false
+	}
+	for _, official := range []string{"openai.com", "chatgpt.com", "azure.com"} {
+		if host == official || strings.HasSuffix(host, "."+official) {
+			return false
+		}
+	}
+	return true
+}
+
+// isPlainReasoningItem reports whether a reasoning item holds clear reasoning_text and nothing else
+// that speaks for it. A summary or an encrypted_content key, even null, leaves it to the usual rules.
+func isPlainReasoningItem(item ojson.Result) bool {
+	if item.Get("encrypted_content").Exists() || !openaiResponsesReasoningSummaryIsEmpty(item.Get("summary")) {
+		return false
+	}
+	content := item.Get("content")
+	if !content.IsArray() {
+		return false
+	}
+	parts := content.Array()
+	for _, part := range parts {
+		if text := part.Get("text"); part.Get("type").String() != "reasoning_text" || text.Type != ojson.String || text.String() == "" {
+			return false
+		}
+	}
+	return len(parts) > 0
+}
+
 type metaSignaturePolicy int
 
 const (
@@ -175,7 +218,7 @@ func sanitizeOpenAIResponsesReasoningEncryptedContentWithCompatModelAndBaseURLIt
 			metaPolicy = metaSignatureAllowRouted
 		}
 	}
-	return sanitizeOpenAIResponsesReasoningEncryptedContentWithOptionsItemsDocWithItems(ctx, provider, doc, inputItems, isCompat, isCompat, metaPolicy, targetProvider, isOpenRouterUpstreamURL(baseURL))
+	return sanitizeOpenAIResponsesReasoningEncryptedContentWithOptionsItemsDocWithItems(ctx, provider, doc, inputItems, isCompat, isCompat, metaPolicy, targetProvider, isOpenRouterUpstreamURL(baseURL), acceptsPlainReasoningReplay(targetProvider, baseURL))
 }
 
 func sanitizeOpenAIResponsesReasoningEncryptedContentKeepForeign(ctx context.Context, provider string, body []byte) []byte {
@@ -270,10 +313,10 @@ func sanitizeOpenAIResponsesReasoningEncryptedContentWithOptionsDoc(ctx context.
 }
 
 func sanitizeOpenAIResponsesReasoningEncryptedContentWithOptionsItemsDoc(ctx context.Context, provider string, doc *ojson.Doc, isCompat bool, keepForeign bool, metaPolicy metaSignaturePolicy, targetProvider signature.SignatureProvider, allowRouterSuffix bool) ([]ojson.Result, bool) {
-	return sanitizeOpenAIResponsesReasoningEncryptedContentWithOptionsItemsDocWithItems(ctx, provider, doc, nil, isCompat, keepForeign, metaPolicy, targetProvider, allowRouterSuffix)
+	return sanitizeOpenAIResponsesReasoningEncryptedContentWithOptionsItemsDocWithItems(ctx, provider, doc, nil, isCompat, keepForeign, metaPolicy, targetProvider, allowRouterSuffix, false)
 }
 
-func sanitizeOpenAIResponsesReasoningEncryptedContentWithOptionsItemsDocWithItems(ctx context.Context, provider string, doc *ojson.Doc, items []ojson.Result, isCompat bool, keepForeign bool, metaPolicy metaSignaturePolicy, targetProvider signature.SignatureProvider, allowRouterSuffix bool) ([]ojson.Result, bool) {
+func sanitizeOpenAIResponsesReasoningEncryptedContentWithOptionsItemsDocWithItems(ctx context.Context, provider string, doc *ojson.Doc, items []ojson.Result, isCompat bool, keepForeign bool, metaPolicy metaSignaturePolicy, targetProvider signature.SignatureProvider, allowRouterSuffix bool, keepPlainReasoning bool) ([]ojson.Result, bool) {
 	if doc == nil || doc.Len() == 0 {
 		return nil, false
 	}
@@ -333,7 +376,8 @@ func sanitizeOpenAIResponsesReasoningEncryptedContentWithOptionsItemsDocWithItem
 		// When isCompat is true, third-party Responses models (such as DeepSeek)
 		// require original reasoning_text inside reasoning.content to be replayed.
 		content := item.Get("content")
-		if !isCompat && content.IsArray() && len(content.Array()) > 0 {
+		// A relay's own clear reasoning goes back to it unchanged under the same need.
+		if !isCompat && content.IsArray() && len(content.Array()) > 0 && !(keepPlainReasoning && isPlainReasoningItem(item)) {
 			if openaiResponsesReasoningSummaryIsEmpty(item.Get("summary")) {
 				if errPromote := promoteOpenAIResponsesReasoningTextToSummaryDoc(ensureItemDoc(), content); errPromote != nil {
 					helps.LogWithRequestID(ctx).Debugf("%s: failed to promote reasoning_text into summary at input[%d]: %v", provider, index, errPromote)
