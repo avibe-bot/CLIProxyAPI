@@ -136,8 +136,8 @@ func TestNativeParentRejectionIsNotAPreWriteRefusal(t *testing.T) {
 	}
 }
 
-// A provider that forgot the parent says so before it starts a response. Only that exact answer lets
-// the full history be sent again; everything else stays of unknown outcome.
+// A provider that forgot the parent says so before it starts a response. Only that exact answer has
+// the full history sent again on a new connection of the same kind.
 func TestNativeProviderMissingParentIsARefusal(t *testing.T) {
 	const parent = "resp_parent"
 	const refusal = `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"previous_response_not_found","param":"previous_response_id","message":"Previous response with id 'resp_parent' not found."}}`
@@ -170,6 +170,49 @@ func TestNativeProviderMissingParentIsARefusal(t *testing.T) {
 			sent, rejected, terminal, _ := turn.Result()
 			if !sent || rejected != tc.want || terminal != "" || turn.UpstreamError() != nil {
 				t.Fatalf("sent=%v rejected=%v terminal=%q", sent, rejected, terminal)
+			}
+		})
+	}
+}
+
+// Until the provider begins an answer, the caller may ask again in full over HTTP. From the first
+// frame of an answer on, and after any frame that does not belong, it may not.
+func TestNativeTurnNotBegun(t *testing.T) {
+	const noCredit = `{"type":"error","error":{"type":"insufficient_quota","code":"credit_balance_exhausted","param":null,"message":"You have run out of credits."}}`
+	const created = `{"type":"response.created","response":{"id":"resp_next"}}`
+	for _, tc := range []struct {
+		name    string
+		frames  []string
+		unsent  bool
+		notYet  bool
+		failure bool
+	}{
+		{name: "account without credit", frames: []string{noCredit}, notYet: true},
+		{name: "server error", frames: []string{`{"type":"error","status":500,"error":{"type":"server_error"}}`}, notYet: true},
+		{name: "connection ended without a frame", notYet: true},
+		{name: "nothing was written", unsent: true},
+		{name: "answer began", frames: []string{created}},
+		{name: "answer began and failed", frames: []string{created, `{"type":"response.failed","response":{"id":"resp_next","error":{"code":"rate_limit_exceeded"}}}`}, failure: true},
+		{name: "refusal followed by an answer", frames: []string{noCredit, created}},
+		{name: "two refusals", frames: []string{noCredit, noCredit}},
+		{name: "error of a response we do not know", frames: []string{`{"type":"error","response_id":"resp_other","error":{"code":"server_error"}}`}},
+		{name: "error of another stream", frames: []string{`{"type":"error","stream_id":"other","error":{"code":"server_error"}}`}},
+		{name: "output without an answer", frames: []string{`{"type":"response.output_text.delta","delta":"x"}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := new(int)
+			turn := &NativeTurn{ProviderScoped: true, EventID: "local", socket: conn, attempted: !tc.unsent}
+			for _, frame := range tc.frames {
+				if !turn.Observe(conn, []byte(frame)) {
+					turn.ProviderViolation()
+				}
+			}
+			if turn.NotBegun() {
+				t.Fatal("reported before the turn was sealed")
+			}
+			_, rejected, _, _ := turn.Result()
+			if got := turn.NotBegun(); got != tc.notYet || rejected || (turn.UpstreamError() != nil) != tc.failure {
+				t.Fatalf("not begun=%v rejected=%v failure=%v", got, rejected, turn.UpstreamError())
 			}
 		})
 	}
