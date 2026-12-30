@@ -196,12 +196,14 @@ func TestNativeTurnNotBegun(t *testing.T) {
 		{name: "refusal followed by an answer", frames: []string{noCredit, created}},
 		{name: "two refusals", frames: []string{noCredit, noCredit}},
 		{name: "error of a response we do not know", frames: []string{`{"type":"error","response_id":"resp_other","error":{"code":"server_error"}}`}},
+		{name: "error naming another response", frames: []string{`{"type":"error","error":{"code":"previous_response_not_found","param":"previous_response_id","message":"Previous response with id 'resp_other' not found."}}`}},
+		{name: "error naming our parent", frames: []string{`{"type":"error","status":500,"error":{"type":"server_error","message":"Could not continue 'resp_parent'."}}`}, notYet: true},
 		{name: "error of another stream", frames: []string{`{"type":"error","stream_id":"other","error":{"code":"server_error"}}`}},
 		{name: "output without an answer", frames: []string{`{"type":"response.output_text.delta","delta":"x"}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := new(int)
-			turn := &NativeTurn{ProviderScoped: true, EventID: "local", socket: conn, attempted: !tc.unsent}
+			turn := &NativeTurn{ProviderScoped: true, Parent: "resp_parent", EventID: "local", socket: conn, attempted: !tc.unsent}
 			for _, frame := range tc.frames {
 				if !turn.Observe(conn, []byte(frame)) {
 					turn.ProviderViolation()

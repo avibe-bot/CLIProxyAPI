@@ -188,12 +188,15 @@ func (t *NativeTurn) refusesMissingParent(raw []byte) bool {
 	if kind := get("error.type"); kind != "" && kind != "invalid_request_error" {
 		return false
 	}
-	if status := ojson.GetBytesNoCopy(raw, "status"); status.Exists() && status.Int() != 400 && status.Int() != 404 {
-		return false
-	}
-	// The message is free text, but one that names another response is about another create.
-	message := get("error.message")
-	return !strings.Contains(message, "resp_") || strings.Contains(message, t.Parent)
+	status := ojson.GetBytesNoCopy(raw, "status")
+	return !status.Exists() || status.Int() == 400 || status.Int() == 404
+}
+
+// namesAnotherResponse: the message is free text, but one that names a response other than our
+// parent is about another create.
+func (t *NativeTurn) namesAnotherResponse(raw []byte) bool {
+	message := ojson.GetBytesNoCopy(raw, "error.message").String()
+	return strings.Contains(message, "resp_") && (t.Parent == "" || !strings.Contains(message, t.Parent))
 }
 
 func (t *NativeTurn) observeProviderFrame(raw []byte) bool {
@@ -202,7 +205,7 @@ func (t *NativeTurn) observeProviderFrame(raw []byte) bool {
 	if t.providerInvalid || t.terminal != "" || t.failure != nil || get("stream_id") != "" || response != "" && outer != "" && response != outer {
 		return false
 	}
-	if kind == "error" && !t.observed && response == "" && outer == "" {
+	if kind == "error" && !t.observed && response == "" && outer == "" && !t.namesAnotherResponse(raw) {
 		// Nothing may follow a refusal: with observed set and no response ID, any later
 		// frame is a violation, which withdraws the rejection and NotBegun again.
 		t.rejected = t.refusesMissingParent(raw)
