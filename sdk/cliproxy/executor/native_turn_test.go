@@ -135,3 +135,42 @@ func TestNativeParentRejectionIsNotAPreWriteRefusal(t *testing.T) {
 		})
 	}
 }
+
+// A provider that forgot the parent says so before it starts a response. Only that exact answer lets
+// the full history be sent again; everything else stays of unknown outcome.
+func TestNativeProviderMissingParentIsARefusal(t *testing.T) {
+	const parent = "resp_parent"
+	const refusal = `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"previous_response_not_found","param":"previous_response_id","message":"Previous response with id 'resp_parent' not found."}}`
+	const created = `{"type":"response.created","response":{"id":"resp_next"}}`
+	for _, tc := range []struct {
+		name, parent string
+		frames       []string
+		want         bool
+	}{
+		{"named parent", parent, []string{refusal}, true},
+		{"no type, status or message", parent, []string{`{"type":"error","error":{"code":"previous_response_not_found","param":"previous_response_id"}}`}, true},
+		{"create without a parent", "", []string{refusal}, false},
+		{"after creation", parent, []string{created, refusal}, false},
+		{"followed by a response", parent, []string{refusal, created}, false},
+		{"another response named", parent, []string{`{"type":"error","error":{"code":"previous_response_not_found","param":"previous_response_id","message":"Previous response with id 'resp_other' not found."}}`}, false},
+		{"another parameter", parent, []string{`{"type":"error","error":{"code":"previous_response_not_found","param":"input"}}`}, false},
+		{"text, not a code", parent, []string{`{"type":"error","error":{"message":"previous_response_not_found"}}`}, false},
+		{"server error", parent, []string{`{"type":"error","status":500,"error":{"code":"previous_response_not_found","param":"previous_response_id"}}`}, false},
+		{"another stream", parent, []string{`{"type":"error","stream_id":"other","error":{"code":"previous_response_not_found","param":"previous_response_id"}}`}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := new(int)
+			turn := &NativeTurn{ProviderScoped: true, Parent: tc.parent, EventID: "local", socket: conn, attempted: true}
+			for _, frame := range tc.frames {
+				// The physical reader ends the connection on a frame the turn does not accept.
+				if !turn.Observe(conn, []byte(frame)) {
+					turn.ProviderViolation()
+				}
+			}
+			sent, rejected, terminal, _ := turn.Result()
+			if !sent || rejected != tc.want || terminal != "" || turn.UpstreamError() != nil {
+				t.Fatalf("sent=%v rejected=%v terminal=%q", sent, rejected, terminal)
+			}
+		})
+	}
+}
