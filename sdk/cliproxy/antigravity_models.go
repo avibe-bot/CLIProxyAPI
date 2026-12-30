@@ -858,22 +858,13 @@ func isCrossRouteAICodePersistedHints(persisted antigravityModelCapabilityHints,
 }
 
 func resolveAntigravityModelUserAgent(auth *coreauth.Auth, cfgs ...*config.Config) string {
-	var platform string
-	if len(cfgs) > 0 && cfgs[0] != nil {
-		platform = cfgs[0].Antigravity.UserAgentPlatform
+	var cfg *config.Config
+	if len(cfgs) > 0 {
+		cfg = cfgs[0]
 	}
-	if ua := coreauth.AntigravityUserAgentOverride(auth, ""); ua != "" {
-		return ua
-	}
-	if len(cfgs) > 0 && cfgs[0] != nil && strings.EqualFold(strings.TrimSpace(cfgs[0].Antigravity.ClientProfile), "cli") {
-		// Catalog and capability probes are model requests: under the CLI
-		// profile they must carry the same identity as generate and stream.
-		if platform != "" {
-			return misc.AntigravityCLIUserAgentForPlatform(platform)
-		}
-		return misc.AntigravityCLIUserAgent()
-	}
-	if ua := coreauth.AntigravityUserAgentOverride(auth, platform); ua != "" {
+	// Catalog and capability probes are model requests: they carry the same
+	// identity as generate and stream, including the client profile.
+	if ua := coreauth.AntigravityModelUserAgentOverride(auth, cfg); ua != "" {
 		return ua
 	}
 	return antigravityModelUserAgent()

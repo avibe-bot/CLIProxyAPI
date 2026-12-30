@@ -130,3 +130,14 @@ func TestApplyAntigravityAGYHistoryDocPreservesSiblings(t *testing.T) {
 		t.Fatalf("sibling fields were dropped: %s", response.Raw)
 	}
 }
+
+func TestRewriteAntigravityAGYToolResponseRejectsNonObjectArguments(t *testing.T) {
+	payload := []byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"id":"call_1","name":"call_mcp_tool","args":{"ServerName":"tools","ToolName":"write","Arguments":"not-an-object"}}}}]}}]}`)
+	rewritten, changed := rewriteAntigravityAGYResponseJSON(payload)
+	if changed {
+		t.Fatalf("a non-object Arguments value must not be rewritten: %s", rewritten)
+	}
+	if string(rewritten) != string(payload) {
+		t.Fatalf("payload changed for non-object Arguments:\n%s", rewritten)
+	}
+}
