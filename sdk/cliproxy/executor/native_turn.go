@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"crypto/sha256"
+	"strings"
 	"sync"
 
 	"github.com/MoeForge/moego/ojson"
@@ -152,8 +153,8 @@ func (t *NativeTurn) Observe(conn any, raw []byte) bool {
 }
 
 // observeProviderFrame runs under the turn lock, before translation or downstream visibility.
-// A provider event_id names its own event, never our local create. An id-less error (including
-// a missing-parent error) cannot borrow the active turn to authorize replay.
+// A provider event_id names its own event, never our local create. An id-less error cannot borrow
+// the active turn to authorize replay; refusesMissingParent is the one exception.
 // ProviderHandoff is checked with the physical reader locked and before the new writer claims.
 func (t *NativeTurn) ProviderHandoff(next *NativeTurn) bool {
 	t.mu.Lock()
@@ -173,11 +174,39 @@ func (t *NativeTurn) ProviderViolation() {
 	}
 }
 
+// refusesMissingParent recognizes the provider's own answer that it no longer holds the parent this
+// create continues from. The provider keeps that state only in the connection's memory, so losing it
+// is ordinary. The answer needs no event ID to be ours: the socket carries one serialized chain, the
+// turn before this one has already completed, and only a create that names a parent can be refused for
+// it. It precedes any response, so the provider ran nothing and the full history may be sent once.
+func (t *NativeTurn) refusesMissingParent(raw []byte) bool {
+	get := func(key string) string { return ojson.GetBytesNoCopy(raw, key).String() }
+	if t.observed || t.Parent == "" || get("response.id") != "" || get("response_id") != "" ||
+		get("error.code") != "previous_response_not_found" || get("error.param") != "previous_response_id" {
+		return false
+	}
+	if kind := get("error.type"); kind != "" && kind != "invalid_request_error" {
+		return false
+	}
+	if status := ojson.GetBytesNoCopy(raw, "status"); status.Exists() && status.Int() != 400 && status.Int() != 404 {
+		return false
+	}
+	// The message is free text, but one that names another response is about another create.
+	message := get("error.message")
+	return !strings.Contains(message, "resp_") || strings.Contains(message, t.Parent)
+}
+
 func (t *NativeTurn) observeProviderFrame(raw []byte) bool {
 	get := func(key string) string { return ojson.GetBytesNoCopy(raw, key).String() }
 	kind, response, outer := get("type"), get("response.id"), get("response_id")
 	if t.providerInvalid || t.terminal != "" || t.failure != nil || get("stream_id") != "" || response != "" && outer != "" && response != outer {
 		return false
+	}
+	if kind == "error" && t.refusesMissingParent(raw) {
+		// Nothing may follow a refusal: with observed set and no response ID, any later
+		// frame is a violation, which withdraws the rejection again.
+		t.observed, t.rejected = true, true
+		return true
 	}
 	if kind == "response.created" {
 		if t.observed || response == "" || len(response) > 1024 || response == t.Parent || (get("response.previous_response_id") != "" && get("response.previous_response_id") != t.Parent) {

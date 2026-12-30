@@ -23,7 +23,7 @@ import (
 )
 
 func TestNativeV2Wire(t *testing.T) {
-	for _, mode := range []string{"text", "tool", "before", "wrong-id", "duplicate", "foreign", "peer-close", "transport-lost", "ready-only"} {
+	for _, mode := range []string{"text", "tool", "before", "wrong-id", "duplicate", "foreign", "peer-close", "transport-lost", "parent-lost", "ready-only"} {
 		t.Run(mode, func(t *testing.T) {
 			negative := mode == "foreign"
 			prefix, model, routed := "a", "sample", "a/sample"
@@ -94,6 +94,10 @@ func TestNativeV2Wire(t *testing.T) {
 					if bad {
 						rejects.Add(1)
 						_ = c.WriteJSON(map[string]any{"type": "error", "error": map[string]string{"type": "invalid_request_error", "code": "unknown_parameter"}})
+						return
+					}
+					if mode == "parent-lost" && i == 2 {
+						_ = c.WriteJSON(map[string]any{"type": "error", "status": 400, "error": map[string]string{"code": "previous_response_not_found", "param": "previous_response_id", "message": "Previous response with id 'resp_1' not found."}})
 						return
 					}
 					id := fmt.Sprintf("resp_%d", i)
@@ -242,6 +246,12 @@ func TestNativeV2Wire(t *testing.T) {
 			if !negative && (mode == "before" || mode == "duplicate" || mode == "wrong-id" || mode == "peer-close" || mode == "transport-lost") {
 				if disposition != "unknown" || writes.Load() != 1 || commits.Load() != 0 || visibleDeltas != 0 {
 					t.Fatal("ambiguous stream accepted")
+				}
+				return
+			}
+			if mode == "parent-lost" {
+				if disposition != "parent_rejected" || writes.Load() != 2 || commits.Load() != 1 || parents.Load() != 1 {
+					t.Fatalf("lost parent reported as %v", disposition)
 				}
 				return
 			}
