@@ -243,7 +243,14 @@ func TestNativeV2Wire(t *testing.T) {
 				t.Fatal("alternate send")
 			}
 			t.Logf("delivered_deltas=%d", visibleDeltas)
-			if !negative && (mode == "before" || mode == "duplicate" || mode == "wrong-id" || mode == "peer-close" || mode == "transport-lost") {
+			// The connection ended before the provider began an answer: the caller sends in full over HTTP.
+			if mode == "peer-close" || mode == "transport-lost" {
+				if disposition != "not_begun" || writes.Load() != 1 || commits.Load() != 0 || visibleDeltas != 0 {
+					t.Fatalf("lost connection reported as %v", disposition)
+				}
+				return
+			}
+			if mode == "before" || mode == "duplicate" || mode == "wrong-id" {
 				if disposition != "unknown" || writes.Load() != 1 || commits.Load() != 0 || visibleDeltas != 0 {
 					t.Fatal("ambiguous stream accepted")
 				}
@@ -259,8 +266,8 @@ func TestNativeV2Wire(t *testing.T) {
 				t.Fatal("missing live delta")
 			}
 			if negative {
-				if writes.Load() != 1 || rejects.Load() != 1 || commits.Load() != 0 || disposition != "unknown" {
-					t.Fatal("unknown field accepted or replayed")
+				if writes.Load() != 1 || rejects.Load() != 1 || commits.Load() != 0 || disposition != "not_begun" {
+					t.Fatal("unknown field accepted or sent twice on this connection")
 				}
 			} else if commits.Load() != 2 || parents.Load() != 1 || rejects.Load() != 0 || writes.Load() != 2 {
 				t.Fatal("expected seed and continuation commits")

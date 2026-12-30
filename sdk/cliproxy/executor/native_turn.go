@@ -153,8 +153,8 @@ func (t *NativeTurn) Observe(conn any, raw []byte) bool {
 }
 
 // observeProviderFrame runs under the turn lock, before translation or downstream visibility.
-// A provider event_id names its own event, never our local create. An id-less error cannot borrow
-// the active turn to authorize replay; refusesMissingParent is the one exception.
+// A provider event_id names its own event, never our local create. An error before response.created
+// refuses this create: the socket carries one serialized chain and the turn before it has completed.
 // ProviderHandoff is checked with the physical reader locked and before the new writer claims.
 func (t *NativeTurn) ProviderHandoff(next *NativeTurn) bool {
 	t.mu.Lock()
@@ -188,12 +188,15 @@ func (t *NativeTurn) refusesMissingParent(raw []byte) bool {
 	if kind := get("error.type"); kind != "" && kind != "invalid_request_error" {
 		return false
 	}
-	if status := ojson.GetBytesNoCopy(raw, "status"); status.Exists() && status.Int() != 400 && status.Int() != 404 {
-		return false
-	}
-	// The message is free text, but one that names another response is about another create.
-	message := get("error.message")
-	return !strings.Contains(message, "resp_") || strings.Contains(message, t.Parent)
+	status := ojson.GetBytesNoCopy(raw, "status")
+	return !status.Exists() || status.Int() == 400 || status.Int() == 404
+}
+
+// namesAnotherResponse: the message is free text, but one that names a response other than our
+// parent is about another create.
+func (t *NativeTurn) namesAnotherResponse(raw []byte) bool {
+	message := ojson.GetBytesNoCopy(raw, "error.message").String()
+	return strings.Contains(message, "resp_") && (t.Parent == "" || !strings.Contains(message, t.Parent))
 }
 
 func (t *NativeTurn) observeProviderFrame(raw []byte) bool {
@@ -202,10 +205,11 @@ func (t *NativeTurn) observeProviderFrame(raw []byte) bool {
 	if t.providerInvalid || t.terminal != "" || t.failure != nil || get("stream_id") != "" || response != "" && outer != "" && response != outer {
 		return false
 	}
-	if kind == "error" && t.refusesMissingParent(raw) {
+	if kind == "error" && !t.observed && response == "" && outer == "" && !t.namesAnotherResponse(raw) {
 		// Nothing may follow a refusal: with observed set and no response ID, any later
-		// frame is a violation, which withdraws the rejection again.
-		t.observed, t.rejected = true, true
+		// frame is a violation, which withdraws the rejection and NotBegun again.
+		t.rejected = t.refusesMissingParent(raw)
+		t.observed = true
 		return true
 	}
 	if kind == "response.created" {
@@ -324,6 +328,15 @@ func (t *NativeTurn) Result() (attempted, rejected bool, terminal string, size i
 	// A refusal must close the gate, not merely sample its current state.
 	t.sealed = true
 	return t.attempted, t.rejected, t.terminal, t.bytes
+}
+
+// NotBegun reports, on a sealed turn, that the provider began no answer to the written create: it
+// refused first, as an account without credit is, or the connection ended without a usable frame.
+// The full request may then go out once over HTTP, which also sends again until an answer begins.
+func (t *NativeTurn) NotBegun() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.ProviderScoped && t.sealed && t.attempted && !t.providerInvalid && t.responseID == ""
 }
 
 // ForgetHistory bounds a connection to one previous terminal receipt.

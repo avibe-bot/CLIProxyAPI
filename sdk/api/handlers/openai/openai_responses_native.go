@@ -246,6 +246,8 @@ func (h *OpenAIResponsesAPIHandler) nativeResponses(c *gin.Context) {
 				class = "not_sent"
 			} else if missing && !visible {
 				class = "parent_rejected"
+			} else if !visible && turn.NotBegun() {
+				class = "not_begun"
 			} else if failure != nil && authorized() && routeUnchanged() {
 				current, ok := h.nativeGrant(prefix, model)
 				if ok && current == grant {
