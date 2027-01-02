@@ -556,6 +556,10 @@ type claudeErrorDetail struct {
 	Type    string              `json:"type"`
 	Message string              `json:"message"`
 	Details *claudeErrorDetails `json:"details,omitempty"`
+	// When a used-up quota returns, as its provider wrote it. Claude clients pass over
+	// both; whoever waits for the quota needs them.
+	ResetsAt        json.Number `json:"resets_at,omitempty"`
+	ResetsInSeconds json.Number `json:"resets_in_seconds,omitempty"`
 }
 
 type claudeErrorDetails struct {
@@ -626,6 +630,14 @@ func (h *ClaudeCodeAPIHandler) toClaudeErrorWithResolvedStatus(msg *interfaces.E
 			Type:    errType,
 			Message: message,
 		},
+	}
+	if errType == "usage_limit_reached" {
+		if at := ojson.Get(errText, "error.resets_at"); at.Type == ojson.Number {
+			response.Error.ResetsAt = json.Number(at.Raw)
+		}
+		if in := ojson.Get(errText, "error.resets_in_seconds"); in.Type == ojson.Number {
+			response.Error.ResetsInSeconds = json.Number(in.Raw)
+		}
 	}
 	if clienterror.IsClaudeThreadNotFound(status, errors.New(errText)) {
 		response.Error.Details = &claudeErrorDetails{ErrorCode: "thread_not_found"}

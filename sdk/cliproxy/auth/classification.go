@@ -25,6 +25,7 @@ const (
 	AttributeConfigIndex                 = "config_index"
 	AttributeConfiguredAccountID         = "configured_account_id"
 	AttributeHTTPToWebsockets            = "http_to_websockets"
+	AttributeGzipRequests                = "gzip_requests"
 	AttributePath                        = "path"
 	AttributeRuntimeOnly                 = "runtime_only"
 	AttributeSource                      = "source"

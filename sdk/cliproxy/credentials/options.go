@@ -15,13 +15,22 @@ import (
 
 // ApplyGeminiOptions adds the executor options for a configured Gemini key.
 func ApplyGeminiOptions(entry config.GeminiKey, attrs map[string]string) {
+	ApplyGzipRequests(entry.GzipRequests, attrs)
 	if entry.AllowVertexSignatures {
 		attrs["allow_vertex_signatures"] = "true"
 	}
 }
 
+// ApplyGzipRequests marks a credential whose large request bodies go out compressed.
+func ApplyGzipRequests(enabled bool, attrs map[string]string) {
+	if enabled {
+		attrs[auth.AttributeGzipRequests] = "true"
+	}
+}
+
 // ApplyClaudeAttributes adds the attributes used by standalone config synthesis.
 func ApplyClaudeAttributes(ck config.ClaudeKey, attrs map[string]string) {
+	ApplyGzipRequests(ck.GzipRequests, attrs)
 	if ck.RebuildMidSystemMessage {
 		attrs["rebuild_mid_system_message"] = "true"
 	}
@@ -44,6 +53,7 @@ func ApplyClaudeOptions(ck config.ClaudeKey, attrs map[string]string, metadata m
 
 // ApplyCodexOptions adds the executor options for a configured Codex key.
 func ApplyCodexOptions(provider string, entry config.CodexKey, attrs map[string]string) {
+	ApplyGzipRequests(entry.GzipRequests, attrs)
 	if entry.Websockets {
 		attrs["websockets"] = "true"
 	}
