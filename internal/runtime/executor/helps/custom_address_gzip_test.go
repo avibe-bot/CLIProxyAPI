@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -196,6 +197,38 @@ func TestCustomAddressGzipAFailureFromBeforeSaysNothing(t *testing.T) {
 	}
 	if want := []string{"gzip", "gzip", "gzip", "plain", "gzip", "gzip"}; !reflect.DeepEqual(u.came, want) {
 		t.Fatalf("came %v\nwant %v", u.came, want)
+	}
+}
+
+// Two calls fall back to plain, a third is answered compressed meanwhile: what the two find out is older than that.
+func TestCustomAddressGzipAFallbackFromBeforeSaysNothing(t *testing.T) {
+	body := largeBody()
+	fellBack, goOn := make(chan struct{}, 2), make(chan struct{})
+	var refused atomic.Int32
+	u := newGzipUpstream(t, body, func(came string, count int) int {
+		if came == "gzip" && count > 1 && refused.Add(1) <= 2 {
+			return http.StatusBadRequest
+		}
+		if came == "plain" {
+			fellBack <- struct{}{}
+			<-goOn
+		}
+		return http.StatusOK
+	})
+	u.send(t.Context(), marked(), body)
+	var calls sync.WaitGroup
+	for range 2 {
+		calls.Go(func() { u.send(t.Context(), marked(), body) })
+	}
+	<-fellBack
+	<-fellBack
+	u.send(t.Context(), marked(), body)
+	close(goOn)
+	calls.Wait()
+	before := len(u.came)
+	u.send(t.Context(), marked(), body)
+	if got := u.came[before:]; !reflect.DeepEqual(got, []string{"gzip"}) {
+		t.Fatalf("came %v, in all %v", got, u.came)
 	}
 }
 

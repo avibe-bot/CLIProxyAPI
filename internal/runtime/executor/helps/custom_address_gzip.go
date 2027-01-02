@@ -49,6 +49,15 @@ func (a *gzipAddress) plain() bool {
 	return a.against >= 2 || (a.against == 1 && !a.proven)
 }
 
+// speaksAgainst counts a request that succeeded as it is where a compressed one had failed,
+// unless something newer has been learned since it set out.
+func (a *gzipAddress) speaksAgainst(turn int) {
+	if a.turn == turn {
+		a.against++
+		a.turn++
+	}
+}
+
 // gzipAddresses is shared by every client: clients are made per request.
 type gzipAddresses struct {
 	mu    sync.Mutex
@@ -115,7 +124,7 @@ func (t customAddressGzip) RoundTrip(req *http.Request) (*http.Response, error) 
 	if compressed == nil {
 		resp, err := base.RoundTrip(req)
 		if next == gzipTest && answered(resp, err) {
-			t.addresses.with(key, func(a *gzipAddress) { a.against++; a.turn++ })
+			t.addresses.with(key, func(a *gzipAddress) { a.speaksAgainst(turn) })
 		}
 		return resp, err
 	}
@@ -124,12 +133,12 @@ func (t customAddressGzip) RoundTrip(req *http.Request) (*http.Response, error) 
 		_ = resp.Body.Close()
 		resp, err = base.RoundTrip(req)
 		t.addresses.with(key, func(a *gzipAddress) {
-			a.turn++
 			if answered(resp, err) {
-				a.against++
+				a.speaksAgainst(turn)
 				log.Infof("custom address answered only without compression: %s", req.URL.Host)
-			} else {
+			} else if a.turn == turn {
 				a.next = gzipPause
+				a.turn++
 			}
 		})
 		return resp, err

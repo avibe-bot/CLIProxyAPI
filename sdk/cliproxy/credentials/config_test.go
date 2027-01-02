@@ -65,6 +65,22 @@ func TestStripRenewalSecretsRemovesDeviceProof(t *testing.T) {
 	}
 }
 
+func TestGzipRequestsReachesEveryProvider(t *testing.T) {
+	for _, provider := range []string{"claude", "codex", "gemini", "openai-compatibility"} {
+		options, err := ExecutionOptionsFromConfig(provider, map[string]any{"gzip-requests": true}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attrs := map[string]string{}
+		if err = DispatchOptions(provider, options, attrs, map[string]any{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if attrs["gzip_requests"] != "true" {
+			t.Errorf("%s: %v", provider, attrs)
+		}
+	}
+}
+
 func TestReprojectExplicitFalseClearsLegacyAttributes(t *testing.T) {
 	for _, tt := range []struct{ provider, field, attr string }{
 		{"vertex", "stream-function-call-arguments", "stream_function_call_arguments"},
@@ -76,6 +92,7 @@ func TestReprojectExplicitFalseClearsLegacyAttributes(t *testing.T) {
 		{"codex", "alpha-search", "codex_alpha_search"},
 		{"codex", "websockets", "websockets"},
 		{"codex", "http-to-websockets", "http_to_websockets"},
+		{"claude", "gzip-requests", "gzip_requests"},
 	} {
 		t.Run(tt.field, func(t *testing.T) {
 			old := map[string]any{tt.field: true}
