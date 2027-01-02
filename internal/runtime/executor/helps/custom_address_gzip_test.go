@@ -5,28 +5,46 @@ import (
 	"compress/gzip"
 	"context"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"time"
 
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
-// gzipUpstream answers by whether the body came compressed, and keeps how each one came.
+const answerText = `{"type":"message","content":[{"type":"text","text":"ok"}]}`
+
+// say is what the address does with one request. Status 0 closes the line, -1 never answers.
+type say struct {
+	status int
+	body   string
+}
+
+var (
+	answers  = say{200, answerText}
+	errorsIn = say{200, `{"error": {"message": "invalid character '\x1f'", "code": 400}}`}
+)
+
+func refuses(status int) say { return say{status, `{"error":{"message":"no"}}`} }
+
+// gzipUpstream keeps how each request came and checks that it came whole.
 type gzipUpstream struct {
 	*httptest.Server
 	mu     sync.Mutex
 	came   []string
-	answer func(came string, count int) int // 0 closes the line without an answer.
+	clock  time.Time
+	client *http.Client
 }
 
-func newGzipUpstream(t *testing.T, want []byte, answer func(came string, count int) int) *gzipUpstream {
+func newGzipUpstream(t *testing.T, want []byte, does func(came string, count int) say) *gzipUpstream {
 	t.Helper()
-	u := &gzipUpstream{answer: answer}
+	u := &gzipUpstream{clock: time.Unix(1_800_000_000, 0)}
+	gone := make(chan struct{})
 	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		came := "plain"
@@ -47,15 +65,53 @@ func newGzipUpstream(t *testing.T, want []byte, answer func(came string, count i
 		u.came = append(u.came, came)
 		count := len(u.came)
 		u.mu.Unlock()
-		status := u.answer(came, count)
-		if status == 0 {
+		do := does(came, count)
+		switch do.status {
+		case 0:
 			panic(http.ErrAbortHandler)
+		case -1:
+			select {
+			case <-r.Context().Done():
+			case <-gone:
+			}
+			return
 		}
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, came)
+		w.WriteHeader(do.status)
+		_, _ = io.WriteString(w, do.body)
 	}))
-	t.Cleanup(u.Close)
+	t.Cleanup(func() { close(gone); u.Close() })
+	u.client = &http.Client{Transport: customAddressGzip{addresses: &gzipAddresses{known: make(map[string]*gzipAddress), now: u.now}}}
 	return u
+}
+
+func (u *gzipUpstream) now() time.Time {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.clock
+}
+
+func (u *gzipUpstream) advance(by time.Duration) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.clock = u.clock.Add(by)
+}
+
+func (u *gzipUpstream) seen() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.came...)
+}
+
+// send returns the status, or 0 when the call failed.
+func (u *gzipUpstream) send(ctx context.Context, client *http.Client, body []byte) int {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.URL+"/v1/responses", bytes.NewReader(body))
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
 }
 
 func largeBody() []byte {
@@ -66,203 +122,317 @@ func marked() *cliproxyauth.Auth {
 	return &cliproxyauth.Auth{Attributes: map[string]string{cliproxyauth.AttributeGzipRequests: "true"}}
 }
 
-// send returns the status, or 0 when the call failed.
-func (u *gzipUpstream) send(ctx context.Context, auth *cliproxyauth.Auth, body []byte) int {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.URL+"/v1/responses", bytes.NewReader(body))
-	resp, err := NewProxyAwareHTTPClient(ctx, nil, auth, 0).Do(req)
-	if err != nil {
-		return 0
-	}
-	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	return resp.StatusCode
-}
-
-func accepts(_ string, _ int) int { return http.StatusOK }
+func always(do say) func(string, int) say { return func(string, int) say { return do } }
 
 func TestCustomAddressGzipOnlyLargeBodiesOfMarkedCredentials(t *testing.T) {
-	body := largeBody()
-	u := newGzipUpstream(t, body, accepts)
-	u.send(t.Context(), marked(), body)
-	u.send(t.Context(), &cliproxyauth.Auth{}, body)
-	u.send(t.Context(), nil, body)
-	small := []byte(`{"input":"hello"}`)
-	v := newGzipUpstream(t, small, accepts)
-	v.send(t.Context(), marked(), small)
-	if want := []string{"gzip", "plain", "plain"}; !reflect.DeepEqual(u.came, want) || !reflect.DeepEqual(v.came, []string{"plain"}) {
-		t.Fatalf("came %v and %v", u.came, v.came)
-	}
-}
-
-func TestCustomAddressGzipWhatAnAddressTeaches(t *testing.T) {
-	refuses := func(status int) func(string, int) int {
-		return func(came string, _ int) int {
-			if came == "gzip" {
-				return status
-			}
-			return http.StatusOK
-		}
+	noise := make([]byte, 96<<10)
+	for i := range noise {
+		noise[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/~!"[rand.IntN(66)]
 	}
 	for _, test := range []struct {
-		name   string
-		answer func(string, int) int
-		got    []int    // What the callers get, one after another.
-		came   []string // What the address sees.
+		name string
+		auth *cliproxyauth.Auth
+		body []byte
+		came string
 	}{
-		{"takes it", accepts, []int{200, 200}, []string{"gzip", "gzip"}},
-		// Nothing ran, so the same call is answered, and the address is not asked again.
-		{"refuses with 415", refuses(415), []int{200, 200, 200}, []string{"gzip", "plain", "plain", "plain"}},
-		{"refuses with a vague 400", refuses(400), []int{200, 200, 200}, []string{"gzip", "plain", "plain", "plain"}},
-		{"refuses with 422", refuses(422), []int{200, 200, 200}, []string{"gzip", "plain", "plain", "plain"}},
-		// It may have run: one call fails, as any does, and the next one shows why.
-		{"breaks with 500", refuses(500), []int{500, 200, 200}, []string{"gzip", "plain", "plain"}},
-		{"a guard forbids it", refuses(403), []int{403, 200, 200}, []string{"gzip", "plain", "plain"}},
-		{"a guard closes the line", refuses(0), []int{0, 200, 200}, []string{"gzip", "plain", "plain"}},
-		// The request itself was wrong. Sent twice once, not at every call, and nothing is concluded.
-		{"a wrong request", func(_ string, count int) int {
-			if count <= 3 {
-				return 400
-			}
-			return 200
-		}, []int{400, 400, 200, 200}, []string{"gzip", "plain", "plain", "gzip", "gzip"}},
-		{"refused before and refused now", func(came string, count int) int {
-			if count <= 2 || came == "gzip" {
-				return 400
-			}
-			return 200
-		}, []int{400, 200, 200, 200}, []string{"gzip", "plain", "plain", "gzip", "plain", "plain"}},
-		{"key, balance, model and pace say nothing", func(_ string, count int) int {
-			return []int{401, 402, 404, 429, 200}[count-1]
-		}, []int{401, 402, 404, 429, 200}, []string{"gzip", "gzip", "gzip", "gzip", "gzip"}},
-		// An outage of an address that has taken it does not end the saving.
-		{"an outage", func(_ string, count int) int {
-			if count >= 2 && count <= 5 {
-				return 503
-			}
-			return 200
-		}, []int{200, 503, 503, 503, 503, 200, 200, 200}, []string{"gzip", "gzip", "plain", "gzip", "plain", "gzip", "gzip", "gzip"}},
-		{"an outage that ends with a plain one", func(_ string, count int) int {
-			if count == 2 {
-				return 503
-			}
-			return 200
-		}, []int{200, 503, 200, 200, 200}, []string{"gzip", "gzip", "plain", "gzip", "gzip"}},
-		// The same address behind another server from now on.
-		{"takes it no longer", func(came string, count int) int {
-			if count > 1 && came == "gzip" {
-				return 400
-			}
-			return 200
-		}, []int{200, 200, 200, 200}, []string{"gzip", "gzip", "plain", "gzip", "plain", "plain"}},
+		{"marked", marked(), largeBody(), "gzip"},
+		{"not marked", &cliproxyauth.Auth{}, largeBody(), "plain"},
+		{"nobody", nil, largeBody(), "plain"},
+		{"small", marked(), []byte(`{"input":"hello"}`), "plain"},
+		{"does not shrink", marked(), noise, "plain"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			body := largeBody()
-			u := newGzipUpstream(t, body, test.answer)
-			var got []int
-			for range test.got {
-				got = append(got, u.send(t.Context(), marked(), body))
+			u := newGzipUpstream(t, test.body, always(answers))
+			for _, client := range []*http.Client{
+				NewProxyAwareHTTPClient(t.Context(), nil, test.auth, 0), NewUtlsHTTPClient(t.Context(), nil, test.auth, 0),
+			} {
+				if got := u.send(t.Context(), client, test.body); got != 200 {
+					t.Fatalf("got %d", got)
+				}
 			}
-			if !reflect.DeepEqual(got, test.got) || !reflect.DeepEqual(u.came, test.came) {
-				t.Fatalf("got %v, want %v\ncame %v\nwant %v", got, test.got, u.came, test.came)
+			if want := []string{test.came, test.came}; !reflect.DeepEqual(u.seen(), want) {
+				t.Fatalf("came %v, want %v", u.seen(), want)
 			}
 		})
 	}
 }
 
-// One that failed in the same outage, and is heard only after a later one has shown that all is well.
+func TestCustomAddressGzipWhatAnAddressTeaches(t *testing.T) {
+	takesNone := func(how say) func(string, int) say {
+		return func(came string, _ int) say {
+			if came == "gzip" {
+				return how
+			}
+			return answers
+		}
+	}
+	nth := func(does map[int]say) func(string, int) say {
+		return func(_ string, count int) say {
+			if do, ok := does[count]; ok {
+				return do
+			}
+			return answers
+		}
+	}
+	down := refuses(503)
+	for _, test := range []struct {
+		name string
+		does func(string, int) say
+		got  []int  // What the callers get, one after another.
+		came string // What the address sees: g for compressed, p for plain.
+	}{
+		{"takes it", always(answers), []int{200, 200, 200}, "ggg"},
+		{"takes it, streamed", always(say{200, "event: message_start\ndata: {\"type\": \"message_start\"}\n\n"}), []int{200, 200}, "gg"},
+
+		// Nothing ran, so the same call is answered, and the address is not asked again.
+		{"415", takesNone(refuses(415)), []int{200, 200, 200}, "gppp"},
+		{"a vague 400", takesNone(refuses(400)), []int{200, 200, 200}, "gppp"},
+		{"422", takesNone(refuses(422)), []int{200, 200, 200}, "gppp"},
+
+		// It may have run: one call fails, as any does, and the next one shows why.
+		{"500", takesNone(refuses(500)), []int{500, 200, 200}, "gpp"},
+		{"a guard forbids it", takesNone(refuses(403)), []int{403, 200, 200}, "gpp"},
+		{"a guard closes the line", takesNone(say{}), []int{0, 200, 200}, "gpp"},
+		{"finds no model in it", takesNone(refuses(404)), []int{404, 200, 200}, "gpp"},
+		{"finds no key in it", takesNone(refuses(401)), []int{401, 200, 200}, "gpp"},
+		{"200 with an error inside", takesNone(errorsIn), []int{200, 200, 200}, "gpp"},
+		{"200 with an error in the stream", takesNone(say{200, "event: error\ndata: {\"type\":\"error\"}\n\n"}), []int{200, 200, 200}, "gpp"},
+		{"200 and a failed response", takesNone(say{200, "data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.failed\"}\n\n"}), []int{200, 200, 200}, "gpp"},
+		{"200 and garbage", takesNone(say{200, "\x1f\x8b\x08 what it got"}), []int{200, 200, 200}, "gpp"},
+		{"200 and a page", takesNone(say{200, "<!doctype html>" + strings.Repeat("<p>welcome</p>", 2000)}), []int{200, 200, 200}, "gpp"},
+		{"200 and nothing", takesNone(say{200, ""}), []int{200, 200, 200}, "gpp"},
+
+		// The request itself was wrong. Sent twice once, not at every call, and nothing is concluded.
+		{"a wrong request", nth(map[int]say{1: refuses(400), 2: refuses(400), 3: refuses(400)}), []int{400, 400, 200, 200}, "gppgg"},
+		{"a wrong one first, and it takes none", func(came string, count int) say {
+			if count <= 2 || came == "gzip" {
+				return refuses(400)
+			}
+			return answers
+		}, []int{400, 200, 200, 200}, "gppgpp"},
+
+		// Once it has taken one, a refusal is about the request, and an outage is an outage.
+		{"key, balance, model and pace", nth(map[int]say{2: refuses(401), 3: refuses(402), 4: refuses(404), 5: refuses(429)}),
+			[]int{200, 401, 402, 404, 429, 200}, "gggggg"},
+		{"a wrong request later", nth(map[int]say{2: refuses(400)}), []int{200, 400, 200, 200, 200}, "ggpgg"},
+		{"an outage", nth(map[int]say{2: down, 3: down, 4: down, 5: down}), []int{200, 503, 503, 503, 503, 200, 200}, "ggpgpgg"},
+		{"an outage that ends with a plain one", nth(map[int]say{2: down}), []int{200, 503, 200, 200, 200}, "ggpgg"},
+		{"takes it no longer", func(came string, count int) say {
+			if count > 1 && came == "gzip" {
+				return refuses(400)
+			}
+			return answers
+		}, []int{200, 400, 200, 400, 200, 200, 200}, "ggpgppp"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := largeBody()
+			u := newGzipUpstream(t, body, test.does)
+			var got []int
+			for range test.got {
+				got = append(got, u.send(t.Context(), u.client, body))
+			}
+			var came strings.Builder
+			for _, one := range u.seen() {
+				came.WriteByte(one[0])
+			}
+			if !reflect.DeepEqual(got, test.got) || came.String() != test.came {
+				t.Fatalf("got %v, want %v; came %s, want %s", got, test.got, came.String(), test.came)
+			}
+		})
+	}
+}
+
+// An address is given up for an hour, the second time in a row for good, and one answer wipes that out.
+func TestCustomAddressGzipGivingUpIsNotForEverAtOnce(t *testing.T) {
+	body := largeBody()
+	takes := false
+	u := newGzipUpstream(t, body, func(came string, _ int) say {
+		if came == "gzip" && !takes {
+			return refuses(500)
+		}
+		return answers
+	})
+	course := func(want string, calls int) {
+		t.Helper()
+		before := len(u.seen())
+		for range calls {
+			u.send(t.Context(), u.client, body)
+		}
+		var came strings.Builder
+		for _, one := range u.seen()[before:] {
+			came.WriteByte(one[0])
+		}
+		if came.String() != want {
+			t.Fatalf("came %s, want %s", came.String(), want)
+		}
+	}
+	course("gppp", 4)
+	u.advance(59 * time.Minute)
+	course("p", 1)
+	u.advance(2 * time.Minute)
+	takes = true
+	course("ggg", 3)
+	takes = false
+	course("gpgppp", 6) // It had taken them: two signs, then an hour.
+	u.advance(61 * time.Minute)
+	course("gpp", 3)
+	u.advance(1000 * time.Hour)
+	course("pp", 2)
+}
+
+// Until it has shown that it takes them, one request at a time finds out.
+func TestCustomAddressGzipOneAtATimeFindsOut(t *testing.T) {
+	body := largeBody()
+	asked, goOn := make(chan struct{}), make(chan struct{})
+	u := newGzipUpstream(t, body, func(came string, count int) say {
+		if came == "gzip" && count == 1 {
+			close(asked)
+			<-goOn
+		}
+		return answers
+	})
+	first := make(chan int)
+	go func() { first <- u.send(t.Context(), u.client, body) }()
+	<-asked
+	var calls sync.WaitGroup
+	for range 5 {
+		calls.Go(func() { u.send(t.Context(), u.client, body) })
+	}
+	calls.Wait()
+	close(goOn)
+	<-first
+	for range 5 {
+		calls.Go(func() { u.send(t.Context(), u.client, body) })
+	}
+	calls.Wait()
+	want := []string{"gzip", "plain", "plain", "plain", "plain", "plain", "gzip", "gzip", "gzip", "gzip", "gzip"}
+	if got := u.seen(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("came %v\nwant %v", got, want)
+	}
+}
+
+// An address that never answers a compressed one: who stops it after a long silence has shown that.
+func TestCustomAddressGzipSilence(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		waited time.Duration
+		then   string
+	}{{"stopped at once", time.Second, "gzip"}, {"stopped after a long silence", 21 * time.Second, "plain"}} {
+		t.Run(test.name, func(t *testing.T) {
+			body := largeBody()
+			asked := make(chan struct{}, 1)
+			u := newGzipUpstream(t, body, func(came string, count int) say {
+				if count == 1 {
+					asked <- struct{}{}
+					return say{status: -1}
+				}
+				return answers
+			})
+			ctx, stop := context.WithCancel(t.Context())
+			stopped := make(chan int)
+			go func() { stopped <- u.send(ctx, u.client, body) }()
+			<-asked
+			u.advance(test.waited)
+			stop()
+			if got := <-stopped; got != 0 {
+				t.Fatalf("the stopped call got %d", got)
+			}
+			u.send(t.Context(), u.client, body)
+			if got := u.seen(); got[1] != test.then {
+				t.Fatalf("came %v, want %s second", got, test.then)
+			}
+		})
+	}
+}
+
+// What was under way before something newer became known says nothing any more.
 func TestCustomAddressGzipAFailureFromBeforeSaysNothing(t *testing.T) {
 	body := largeBody()
 	asked, heard := make(chan struct{}), make(chan struct{})
-	u := newGzipUpstream(t, body, func(_ string, count int) int {
+	u := newGzipUpstream(t, body, func(_ string, count int) say {
 		switch count {
 		case 2:
 			close(asked)
 			<-heard
-			return http.StatusServiceUnavailable
+			return refuses(503)
 		case 3:
-			return http.StatusServiceUnavailable
+			return refuses(503)
 		}
-		return http.StatusOK
+		return answers
 	})
-	u.send(t.Context(), marked(), body)
+	u.send(t.Context(), u.client, body)
 	late := make(chan int)
-	go func() { late <- u.send(t.Context(), marked(), body) }()
+	go func() { late <- u.send(t.Context(), u.client, body) }()
 	<-asked
-	u.send(t.Context(), marked(), body) // Fails too.
-	u.send(t.Context(), marked(), body) // As it is, and succeeds: one sign against compression.
+	u.send(t.Context(), u.client, body) // Fails too.
+	u.send(t.Context(), u.client, body) // As it is, and answered: one sign against compression.
 	close(heard)
 	<-late
 	for range 2 {
-		u.send(t.Context(), marked(), body)
+		u.send(t.Context(), u.client, body)
 	}
-	if want := []string{"gzip", "gzip", "gzip", "plain", "gzip", "gzip"}; !reflect.DeepEqual(u.came, want) {
-		t.Fatalf("came %v\nwant %v", u.came, want)
-	}
-}
-
-// Two calls fall back to plain, a third is answered compressed meanwhile: what the two find out is older than that.
-func TestCustomAddressGzipAFallbackFromBeforeSaysNothing(t *testing.T) {
-	body := largeBody()
-	fellBack, goOn := make(chan struct{}, 2), make(chan struct{})
-	var refused atomic.Int32
-	u := newGzipUpstream(t, body, func(came string, count int) int {
-		if came == "gzip" && count > 1 && refused.Add(1) <= 2 {
-			return http.StatusBadRequest
-		}
-		if came == "plain" {
-			fellBack <- struct{}{}
-			<-goOn
-		}
-		return http.StatusOK
-	})
-	u.send(t.Context(), marked(), body)
-	var calls sync.WaitGroup
-	for range 2 {
-		calls.Go(func() { u.send(t.Context(), marked(), body) })
-	}
-	<-fellBack
-	<-fellBack
-	u.send(t.Context(), marked(), body)
-	close(goOn)
-	calls.Wait()
-	before := len(u.came)
-	u.send(t.Context(), marked(), body)
-	if got := u.came[before:]; !reflect.DeepEqual(got, []string{"gzip"}) {
-		t.Fatalf("came %v, in all %v", got, u.came)
+	if want := []string{"gzip", "gzip", "gzip", "plain", "gzip", "gzip"}; !reflect.DeepEqual(u.seen(), want) {
+		t.Fatalf("came %v\nwant %v", u.seen(), want)
 	}
 }
 
-func TestCustomAddressGzipAStoppedCallSaysNothing(t *testing.T) {
+// Nobody waits for the witness: what has come is handed on at once, and the answer stays as it was.
+func TestCustomAddressGzipHandsOnEveryEventAtOnce(t *testing.T) {
 	body := largeBody()
-	asked, done := make(chan struct{}), make(chan struct{})
-	u := newGzipUpstream(t, body, func(_ string, count int) int {
-		if count == 1 {
-			close(asked)
-			<-done
+	next := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		for range 3 {
+			_, _ = io.WriteString(w, "data: {\"type\":\"response.created\"}\n\n")
+			w.(http.Flusher).Flush()
+			<-next
 		}
-		return http.StatusOK
-	})
-	ctx, stop := context.WithCancel(t.Context())
-	stopped := make(chan int)
-	go func() { stopped <- u.send(ctx, marked(), body) }()
-	<-asked
-	stop()
-	if got := <-stopped; got != 0 {
-		t.Fatalf("the stopped call got %d", got)
+	}))
+	defer server.Close()
+	resp, err := NewProxyAwareHTTPClient(t.Context(), nil, marked(), 0).Post(server.URL, "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
 	}
-	close(done)
-	u.send(t.Context(), marked(), body)
-	if want := []string{"gzip", "gzip"}; !reflect.DeepEqual(u.came, want) {
-		t.Fatalf("came %v, want %v", u.came, want)
+	defer func() { _ = resp.Body.Close() }()
+	event := make([]byte, len("data: {\"type\":\"response.created\"}\n\n"))
+	for range 3 {
+		if _, err = io.ReadFull(resp.Body, event); err != nil || !strings.Contains(string(event), "response.created") {
+			t.Fatalf("%q, %v", event, err)
+		}
+		next <- struct{}{}
 	}
 }
 
-func BenchmarkGzipRequest(b *testing.B) {
-	body := largeBody()
-	req, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1/", bytes.NewReader(body))
-	for b.Loop() {
-		if gzipRequest(req) == nil {
-			b.Fatal("not compressed")
+func TestReadAnswer(t *testing.T) {
+	var packed bytes.Buffer
+	writer := gzip.NewWriter(&packed)
+	_, _ = writer.Write([]byte(answerText))
+	_ = writer.Close()
+	for _, test := range []struct {
+		name, text, encoding string
+		whole                bool
+		want                 gzipVerdict
+	}{
+		{"chat", `{"object":"chat.completion","choices": [ {"index":0}]}`, "", false, gzipAnswered},
+		{"gemini", `{"candidates": [{"content":{}}]}`, "", false, gzipAnswered},
+		{"responses", "data: {\"type\": \"response.output_item.added\"}", "", false, gzipAnswered},
+		{"responses, whole", `{"object":"response","error":null,"output": [{"type":"message"}]}`, "", true, gzipAnswered},
+		{"a token count", `{"input_tokens": 12}`, "", true, gzipAnswered},
+		{"speaks of an error", `{"type":"message","content":[{"text":"{\"type\":\"error\",\"error\":{\"x\":1}}"}]}`, "", true, gzipAnswered},
+		{"not yet", "data: {\"type\":\"response.created\"", "", false, gzipSaysNothing},
+		{"an error", `{"type": "error", "error": {"type":"x"}}`, "", false, gzipFailed},
+		{"another shape of it", `{"code":400,"msg":"invalid json"}`, "", true, gzipFailed},
+		{"long before its first output", `data: {"type":"response.created","instructions":"` + strings.Repeat("x", customGzipPeek), "", true, gzipAnswered},
+		{"compressed, not yet whole", packed.String(), "gzip", false, gzipSaysNothing},
+		{"compressed", packed.String(), "gzip", true, gzipAnswered},
+		{"compressed and cut off", packed.String()[:packed.Len()-12], "gzip", true, gzipAnswered},
+	} {
+		header := http.Header{}
+		if test.encoding != "" {
+			header.Set("Content-Encoding", test.encoding)
+		}
+		if got := readAnswer([]byte(test.text), header, test.whole); got != test.want {
+			t.Errorf("%s: %d, want %d", test.name, got, test.want)
 		}
 	}
 }
