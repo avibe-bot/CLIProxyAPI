@@ -31,7 +31,7 @@ const (
 	// Below this, one round trip carries the body either way. Above it there are images, which do not shrink.
 	customGzipMinBytes = 32 << 10
 	customGzipMaxBytes = 32 << 20
-	// A call stopped by its caller says something only after this long without a word.
+	// A call stopped by its caller says something only after this long without an answer.
 	customGzipSilence = 20 * time.Second
 	// How long an address is left alone at first. The second time in a row it is until a restart.
 	customGzipPause = time.Hour
@@ -57,6 +57,7 @@ type gzipAddress struct {
 	proven   bool      // It has answered a compressed request.
 	trying   bool      // While it has not, one request at a time finds out. The others go as they are.
 	next     gzipMode  // How the next request goes.
+	unclear  int       // Unclear refusals since then.
 	signs    int       // Tests that succeeded since the last compressed answer.
 	closings int       // How often it was given up since then.
 	until    time.Time // Given up until then.
@@ -80,6 +81,8 @@ const (
 	gzipSaysNothing gzipVerdict = iota
 	gzipAnswered
 	gzipFailed
+	// gzipUnclear: about the key, the balance, the model or the pace, as it seems.
+	gzipUnclear
 	// gzipBothRefused: compressed and as it is, so the request was wrong. Not sent twice at every call from then on.
 	gzipBothRefused
 )
@@ -90,7 +93,7 @@ func (a *gzipAddress) learn(mode gzipMode, turn int, verdict gzipVerdict, now ti
 	}
 	a.trying = false
 	if mode == gzipTry && verdict == gzipAnswered {
-		a.proven, a.signs, a.closings = true, 0, 0
+		*a = gzipAddress{proven: true, next: gzipTry, turn: a.turn}
 		a.turn++
 		return
 	}
@@ -98,8 +101,11 @@ func (a *gzipAddress) learn(mode gzipMode, turn int, verdict gzipVerdict, now ti
 		return
 	}
 	switch {
-	case mode == gzipTry && verdict == gzipFailed:
-		a.next = gzipTest
+	case mode == gzipTry && verdict == gzipUnclear && a.unclear < 2:
+		a.unclear++
+	case mode == gzipTry && (verdict == gzipFailed || verdict == gzipUnclear):
+		// One of them may be what it says. Three in a row may come from a new server that reads nothing.
+		a.next, a.unclear = gzipTest, 0
 	case mode == gzipTry && verdict == gzipBothRefused:
 		a.next = gzipQuiet
 	case mode == gzipTest && verdict == gzipAnswered:
@@ -207,16 +213,16 @@ func (t customAddressGzip) RoundTrip(req *http.Request) (*http.Response, error) 
 	if req.Body != nil {
 		_ = req.Body.Close()
 	}
-	// Stopped by its caller, it says something only after a long silence, and only until the address is proven.
-	stopped := func(heard bool) gzipVerdict {
-		if !heard && !proven && t.addresses.now().Sub(began) >= customGzipSilence {
+	// Stopped by its caller, it says something only after a long wait without an answer, and only until the address is proven.
+	stopped := func() gzipVerdict {
+		if !proven && t.addresses.now().Sub(began) >= customGzipSilence {
 			return gzipFailed
 		}
 		return gzipSaysNothing
 	}
 	switch {
 	case err != nil && (req.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
-		learn(gzipTry, stopped(false))
+		learn(gzipTry, stopped())
 	case err != nil:
 		learn(gzipTry, gzipFailed)
 	case resp.StatusCode < http.StatusMultipleChoices:
@@ -249,8 +255,8 @@ func refusedUnread(status int, proven bool) bool {
 func failedWith(status int, proven bool) gzipVerdict {
 	switch status {
 	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusNotFound, http.StatusTooManyRequests:
-		if proven { // About the key, the balance, the model or the pace.
-			return gzipSaysNothing
+		if proven {
+			return gzipUnclear
 		}
 	}
 	return gzipFailed
@@ -262,7 +268,7 @@ type gzipWitness struct {
 	io.ReadCloser
 	encoding string // Kept, for a reader that decodes takes it out of the header.
 	ctx      context.Context
-	stopped  func(heard bool) gzipVerdict
+	stopped  func() gzipVerdict
 	mu       sync.Mutex
 	learn    func(gzipVerdict) // nil once told.
 	seen     []byte
@@ -293,7 +299,7 @@ func (w *gzipWitness) Close() error {
 func (w *gzipWitness) look(whole bool) {
 	verdict := readAnswer(w.seen, w.encoding, whole)
 	if whole && verdict != gzipAnswered && w.ctx.Err() != nil {
-		verdict = w.stopped(len(w.seen) > 0)
+		verdict = w.stopped()
 	} else if verdict == gzipSaysNothing {
 		return
 	}
@@ -302,10 +308,10 @@ func (w *gzipWitness) look(whole bool) {
 }
 
 var (
-	// Output of a model in the four wire formats, streamed or whole; a token count; images and embeddings.
+	// Output of a model in the four wire formats, streamed or whole; a token count; images.
 	gzipAnswerMarks = []string{
 		`"type":"message_start"`, `"type":"content_block_`, `"type":"message"`, `"type":"response.output_item.`, `"output":[{`,
-		`"choices":[{`, `"candidates":[{`, `"input_tokens"`, `"totalTokens"`, `"data":[{`,
+		`"choices":[{`, `"candidates":[{`, `"input_tokens"`, `"totalTokens"`, `"data":[{"url":`, `"data":[{"b64_json":`, `"data":[{"revised_prompt":`,
 	}
 	gzipErrorMarks = []string{"\nevent:error", `"type":"error"`, `"error":{"`, `"error":"`, `"type":"response.failed"`}
 )

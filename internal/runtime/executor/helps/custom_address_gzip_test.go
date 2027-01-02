@@ -129,8 +129,8 @@ func always(do say) func(string, int) say { return func(string, int) say { retur
 
 func TestCustomAddressGzipOnlyLargeBodiesOfMarkedCredentials(t *testing.T) {
 	noise := make([]byte, 96<<10)
-	for i := range noise {
-		noise[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/~!"[rand.IntN(66)]
+	for i, random := 0, rand.New(rand.NewPCG(1, 2)); i < len(noise); i++ {
+		noise[i] = byte(random.Uint32())
 	}
 	for _, test := range []struct {
 		name string
@@ -216,7 +216,13 @@ func TestCustomAddressGzipWhatAnAddressTeaches(t *testing.T) {
 
 		// Once it has taken one, a refusal is about the request, and an outage is an outage.
 		{"key, balance, model and pace", nth(map[int]say{2: refuses(401), 3: refuses(402), 4: refuses(404), 5: refuses(429)}),
-			[]int{200, 401, 402, 404, 429, 200}, "gggggg"},
+			[]int{200, 401, 402, 404, 429, 200, 200}, "ggggpgg"},
+		{"a new server that finds no model in it", func(came string, count int) say {
+			if count > 1 && came == "gzip" {
+				return refuses(404)
+			}
+			return answers
+		}, []int{200, 404, 404, 404, 200, 404, 404, 404, 200, 200, 200}, "ggggpgggppp"},
 		{"a wrong request later", nth(map[int]say{2: refuses(400)}), []int{200, 400, 200, 200, 200}, "ggpgg"},
 		{"an outage", nth(map[int]say{2: down, 3: down, 4: down, 5: down}), []int{200, 503, 503, 503, 503, 200, 200}, "ggpgpgg"},
 		{"an outage that ends with a plain one", nth(map[int]say{2: down}), []int{200, 503, 200, 200, 200}, "ggpgg"},
@@ -453,9 +459,16 @@ func TestCustomAddressGzipACallerThatDecodesAndStopsEarly(t *testing.T) {
 	}
 }
 
-// Headers at once, then a model that thinks: who stops it says nothing about compression.
+// Headers at once, then a model that thinks: who stops it says nothing about compression, unless it took very long.
 func TestCustomAddressGzipStoppedWhileItThinks(t *testing.T) {
+	for waited, then := range map[time.Duration]string{time.Second: "gzip", customGzipSilence: ""} {
+		t.Run(waited.String(), func(t *testing.T) { stoppedWhileItThinks(t, waited, then) })
+	}
+}
+
+func stoppedWhileItThinks(t *testing.T, waited time.Duration, then string) {
 	body := largeBody()
+	clock := time.Unix(1_800_000_000, 0)
 	var came []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -465,7 +478,7 @@ func TestCustomAddressGzipStoppedWhileItThinks(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer server.Close()
-	client := &http.Client{Transport: customAddressGzip{addresses: &gzipAddresses{known: make(map[string]*gzipAddress), now: time.Now}}}
+	client := &http.Client{Transport: customAddressGzip{addresses: &gzipAddresses{known: make(map[string]*gzipAddress), now: func() time.Time { return clock }}}}
 	for range 2 {
 		ctx, stop := context.WithCancel(t.Context())
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, bytes.NewReader(body))
@@ -474,11 +487,12 @@ func TestCustomAddressGzipStoppedWhileItThinks(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, _ = io.ReadFull(resp.Body, make([]byte, 8))
+		clock = clock.Add(waited)
 		stop()
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
 	}
-	if want := []string{"gzip", "gzip"}; !reflect.DeepEqual(came, want) {
+	if want := []string{"gzip", then}; !reflect.DeepEqual(came, want) {
 		t.Fatalf("came %v, want %v", came, want)
 	}
 }
@@ -530,6 +544,7 @@ func TestReadAnswer(t *testing.T) {
 		{"gemini", "[{\n  \"candidates\": [\n    {\n      \"content\": {}", "", false, gzipAnswered},
 		{"gemini counts", "{\n  \"totalTokens\": 12345\n}", "", true, gzipAnswered},
 		{"an image", `{"created":1,"data":[{"url":"x"}]}`, "", true, gzipAnswered},
+		{"an error with data", `{"code":400,"msg":"invalid json","data":[{"field":"body"}]}`, "", true, gzipFailed},
 		{"responses", "data: {\"type\": \"response.output_item.added\"}", "", false, gzipAnswered},
 		{"responses, whole", "{\"object\":\"response\",\"error\":null,\"output\": [\n{\"type\":\"reasoning\"}]}", "", true, gzipAnswered},
 		{"a token count", `{"input_tokens": 12}`, "", true, gzipAnswered},
