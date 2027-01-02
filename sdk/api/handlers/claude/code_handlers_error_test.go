@@ -1031,3 +1031,23 @@ func TestClaudeErrorNormalizesGoogleTokenExceededToPromptIsTooLong(t *testing.T)
 		}
 	})
 }
+
+// A ChatGPT subscription past its cap, behind Claude Code: the time at which it returns stays readable.
+func TestToClaudeErrorKeepsWhenAUsedUpQuotaReturns(t *testing.T) {
+	handler := NewClaudeCodeAPIHandler(&handlers.BaseAPIHandler{})
+	for _, test := range []struct{ name, upstream, want string }{
+		{"usage cap", `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"plus","resets_at":1798900000,"resets_in_seconds":5400}}`,
+			`{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_at":1798900000,"resets_in_seconds":5400}}`},
+		{"no number", `{"error":{"type":"usage_limit_reached","message":"m","resets_at":"soon","resets_in_seconds":null}}`,
+			`{"type":"error","error":{"type":"usage_limit_reached","message":"m"}}`},
+		{"another error", `{"error":{"type":"rate_limit_error","message":"m","resets_at":1798900000}}`,
+			`{"type":"error","error":{"type":"rate_limit_error","message":"m"}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := json.Marshal(handler.toClaudeError(&interfaces.ErrorMessage{StatusCode: http.StatusTooManyRequests, Error: errors.New(test.upstream)}))
+			if err != nil || string(got) != test.want {
+				t.Fatalf("got %s, %v\nwant %s", got, err, test.want)
+			}
+		})
+	}
+}

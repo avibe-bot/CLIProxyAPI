@@ -1139,6 +1139,10 @@ type ClaudeKey struct {
 	// If empty, the default Claude API URL will be used.
 	BaseURL string `yaml:"base-url" json:"base-url"`
 
+	// GzipRequests sends large request bodies to this base URL compressed. An address that
+	// does not take them is found out by itself and served as before.
+	GzipRequests bool `yaml:"gzip-requests,omitempty" json:"gzip-requests,omitempty"`
+
 	// ProxyURL overrides the global proxy setting for this API key if provided.
 	ProxyURL string `yaml:"proxy-url" json:"proxy-url"`
 
@@ -1266,6 +1270,10 @@ type CodexKey struct {
 	// BaseURL is the base URL for the Codex API endpoint.
 	// If empty, the default Codex API URL will be used.
 	BaseURL string `yaml:"base-url" json:"base-url"`
+
+	// GzipRequests sends large request bodies to this base URL compressed. An address that
+	// does not take them is found out by itself and served as before.
+	GzipRequests bool `yaml:"gzip-requests,omitempty" json:"gzip-requests,omitempty"`
 
 	// Websockets enables the Responses API websocket transport for this credential.
 	Websockets bool `yaml:"websockets,omitempty" json:"websockets,omitempty"`
@@ -1400,6 +1408,10 @@ type GeminiKey struct {
 	// BaseURL optionally overrides the Gemini API endpoint.
 	BaseURL string `yaml:"base-url,omitempty" json:"base-url,omitempty"`
 
+	// GzipRequests sends large request bodies to this base URL compressed. An address that
+	// does not take them is found out by itself and served as before.
+	GzipRequests bool `yaml:"gzip-requests,omitempty" json:"gzip-requests,omitempty"`
+
 	// ProxyURL optionally overrides the global proxy for this API key.
 	ProxyURL string `yaml:"proxy-url,omitempty" json:"proxy-url,omitempty"`
 
@@ -1499,6 +1511,10 @@ type OpenAICompatibility struct {
 
 	// BaseURL is the base URL for the external OpenAI-compatible API endpoint.
 	BaseURL string `yaml:"base-url" json:"base-url"`
+
+	// GzipRequests sends large request bodies to this base URL compressed. An address that
+	// does not take them is found out by itself and served as before.
+	GzipRequests bool `yaml:"gzip-requests,omitempty" json:"gzip-requests,omitempty"`
 
 	// APIKeyEntries defines API keys with optional per-key proxy configuration.
 	APIKeyEntries []OpenAICompatibilityAPIKey `yaml:"api-key-entries,omitempty" json:"api-key-entries,omitempty"`
