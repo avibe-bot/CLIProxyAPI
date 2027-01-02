@@ -21,7 +21,11 @@ import (
 // error inside, by closing the line, or not at all.
 //
 // A request that may have run is never sent twice. Its failure only decides how the next
-// one goes: as it is, and if that is answered, compression was the reason.
+// one goes: as it is, and if that succeeds, compression was the reason.
+//
+// Two mistakes are possible, and they are not equal. An answer not recognized as one costs
+// the saving. An error taken for an answer would cost the chat. So only the known shapes of
+// an answer count as one, and a request that went as it is is judged by its status alone.
 
 const (
 	// Below this, one round trip carries the body either way. Above it there are images, which do not shrink.
@@ -31,8 +35,8 @@ const (
 	customGzipSilence = 20 * time.Second
 	// How long an address is left alone at first. The second time in a row it is until a restart.
 	customGzipPause = time.Hour
-	// So much of an answer is looked at.
-	customGzipPeek = 8 << 10
+	// So much of an answer is looked at: a Responses stream repeats the instructions first.
+	customGzipPeek = 64 << 10
 	// Addresses are few. Whoever puts something changing into the path starts again now and then.
 	customGzipAddressesMax = 1000
 )
@@ -44,7 +48,7 @@ const (
 	gzipQuiet gzipMode = iota
 	// gzipTry: compressed.
 	gzipTry
-	// gzipTest: as it is, because a compressed one failed. An answer speaks against compression.
+	// gzipTest: as it is, because a compressed one failed. Its success speaks against compression.
 	gzipTest
 )
 
@@ -53,7 +57,7 @@ type gzipAddress struct {
 	proven   bool      // It has answered a compressed request.
 	trying   bool      // While it has not, one request at a time finds out. The others go as they are.
 	next     gzipMode  // How the next request goes.
-	signs    int       // Tests answered since the last compressed answer.
+	signs    int       // Tests that succeeded since the last compressed answer.
 	closings int       // How often it was given up since then.
 	until    time.Time // Given up until then.
 	turn     int       // Moves with everything learned, so that what was under way before says nothing any more.
@@ -76,6 +80,8 @@ const (
 	gzipSaysNothing gzipVerdict = iota
 	gzipAnswered
 	gzipFailed
+	// gzipBothRefused: compressed and as it is, so the request was wrong. Not sent twice at every call from then on.
+	gzipBothRefused
 )
 
 func (a *gzipAddress) learn(mode gzipMode, turn int, verdict gzipVerdict, now time.Time) {
@@ -94,6 +100,8 @@ func (a *gzipAddress) learn(mode gzipMode, turn int, verdict gzipVerdict, now ti
 	switch {
 	case mode == gzipTry && verdict == gzipFailed:
 		a.next = gzipTest
+	case mode == gzipTry && verdict == gzipBothRefused:
+		a.next = gzipQuiet
 	case mode == gzipTest && verdict == gzipAnswered:
 		a.turn++
 		a.signs++
@@ -161,7 +169,10 @@ func (t customAddressGzip) RoundTrip(req *http.Request) (*http.Response, error) 
 	t.addresses.with(key, func(a *gzipAddress, now time.Time) {
 		mode, turn, proven, began = a.begin(now), a.turn, a.proven, now
 	})
-	learn := func(verdict gzipVerdict) {
+	if mode == gzipQuiet {
+		return base.RoundTrip(req)
+	}
+	learn := func(mode gzipMode, verdict gzipVerdict) {
 		t.addresses.with(key, func(a *gzipAddress, now time.Time) {
 			closings := a.closings
 			a.learn(mode, turn, verdict, now)
@@ -170,13 +181,14 @@ func (t customAddressGzip) RoundTrip(req *http.Request) (*http.Response, error) 
 			}
 		})
 	}
-	if mode != gzipTry {
+	if mode == gzipTest {
 		resp, err := base.RoundTrip(req)
-		return t.judge(req, resp, err, began, proven, learn), err
+		learn(gzipTest, succeeded(resp, err))
+		return resp, err
 	}
 	compressed, release := gzipRequest(req)
 	if compressed == nil {
-		learn(gzipSaysNothing)
+		learn(gzipTry, gzipSaysNothing)
 		return base.RoundTrip(req)
 	}
 	resp, err := base.RoundTrip(compressed)
@@ -185,23 +197,46 @@ func (t customAddressGzip) RoundTrip(req *http.Request) (*http.Response, error) 
 		// Nothing ran, so the same request goes once more as it is.
 		_ = resp.Body.Close()
 		resp, err = base.RoundTrip(req)
-		return t.judge(req, resp, err, began, proven, func(verdict gzipVerdict) {
-			mode = gzipTest
-			learn(verdict)
-			if verdict == gzipFailed {
-				// Refused both ways: the request was wrong. Not sent twice at every call from now on.
-				t.addresses.with(key, func(a *gzipAddress, _ time.Time) {
-					if a.turn == turn {
-						a.next = gzipQuiet
-					}
-				})
-			}
-		}), err
+		if succeeded(resp, err) == gzipAnswered {
+			learn(gzipTest, gzipAnswered)
+		} else {
+			learn(gzipTry, gzipBothRefused)
+		}
+		return resp, err
 	}
 	if req.Body != nil {
 		_ = req.Body.Close()
 	}
-	return t.judge(req, resp, err, began, proven, learn), err
+	// Stopped by its caller, it says something only after a long silence, and only until the address is proven.
+	stopped := func(heard bool) gzipVerdict {
+		if !heard && !proven && t.addresses.now().Sub(began) >= customGzipSilence {
+			return gzipFailed
+		}
+		return gzipSaysNothing
+	}
+	switch {
+	case err != nil && (req.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
+		learn(gzipTry, stopped(false))
+	case err != nil:
+		learn(gzipTry, gzipFailed)
+	case resp.StatusCode < http.StatusMultipleChoices:
+		resp.Body = &gzipWitness{
+			ReadCloser: resp.Body, encoding: resp.Header.Get("Content-Encoding"), ctx: req.Context(), stopped: stopped,
+			learn: func(verdict gzipVerdict) { learn(gzipTry, verdict) },
+		}
+	case resp.StatusCode < http.StatusBadRequest:
+		learn(gzipTry, gzipSaysNothing) // It points elsewhere, which is an address of its own.
+	default:
+		learn(gzipTry, failedWith(resp.StatusCode, proven))
+	}
+	return resp, err
+}
+
+func succeeded(resp *http.Response, err error) gzipVerdict {
+	if err == nil && resp.StatusCode < http.StatusMultipleChoices {
+		return gzipAnswered
+	}
+	return gzipFailed
 }
 
 // refusedUnread reports whether status says that the request was not understood. Once the
@@ -209,28 +244,6 @@ func (t customAddressGzip) RoundTrip(req *http.Request) (*http.Response, error) 
 func refusedUnread(status int, proven bool) bool {
 	return status == http.StatusUnsupportedMediaType ||
 		(!proven && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity))
-}
-
-// judge tells learn what came of a request, at once or as soon as its answer shows it.
-func (t customAddressGzip) judge(req *http.Request, resp *http.Response, err error, began time.Time, proven bool, learn func(gzipVerdict)) *http.Response {
-	stopped := req.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-	switch {
-	case err != nil && stopped:
-		if !proven && t.addresses.now().Sub(began) >= customGzipSilence {
-			learn(gzipFailed)
-		} else {
-			learn(gzipSaysNothing)
-		}
-	case err != nil:
-		learn(gzipFailed)
-	case resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest:
-		learn(gzipSaysNothing) // It points elsewhere, which is an address of its own.
-	case resp.StatusCode >= http.StatusBadRequest:
-		learn(failedWith(resp.StatusCode, proven))
-	default:
-		resp.Body = &gzipWitness{ReadCloser: resp.Body, header: resp.Header, learn: learn}
-	}
-	return resp
 }
 
 func failedWith(status int, proven bool) gzipVerdict {
@@ -247,10 +260,12 @@ func failedWith(status int, proven bool) gzipVerdict {
 // never waits, and it changes nothing.
 type gzipWitness struct {
 	io.ReadCloser
-	header http.Header
-	mu     sync.Mutex
-	learn  func(gzipVerdict) // nil once told.
-	seen   []byte
+	encoding string // Kept, for a reader that decodes takes it out of the header.
+	ctx      context.Context
+	stopped  func(heard bool) gzipVerdict
+	mu       sync.Mutex
+	learn    func(gzipVerdict) // nil once told.
+	seen     []byte
 }
 
 func (w *gzipWitness) Read(p []byte) (int, error) {
@@ -259,71 +274,102 @@ func (w *gzipWitness) Read(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	if w.learn != nil {
 		w.seen = append(w.seen, p[:min(n, customGzipPeek-len(w.seen))]...)
-		if verdict := readAnswer(w.seen, w.header, err != nil || len(w.seen) == customGzipPeek); verdict != gzipSaysNothing {
-			w.tell(verdict)
-		}
+		w.look(err != nil || len(w.seen) == customGzipPeek)
 	}
 	return n, err
 }
 
+// Close is often the end: a caller that has read the last event does not wait for more.
 func (w *gzipWitness) Close() error {
 	w.mu.Lock()
 	if w.learn != nil {
-		w.tell(gzipSaysNothing)
+		w.look(true)
 	}
 	w.mu.Unlock()
 	return w.ReadCloser.Close()
 }
 
-func (w *gzipWitness) tell(verdict gzipVerdict) {
+// look tells what the response shows by now. whole: no more will be looked at.
+func (w *gzipWitness) look(whole bool) {
+	verdict := readAnswer(w.seen, w.encoding, whole)
+	if whole && verdict != gzipAnswered && w.ctx.Err() != nil {
+		verdict = w.stopped(len(w.seen) > 0)
+	} else if verdict == gzipSaysNothing {
+		return
+	}
 	w.learn(verdict)
 	w.learn, w.seen = nil, nil
 }
 
 var (
-	// Output of a model in the four wire formats, streamed or whole, and a token count.
+	// Output of a model in the four wire formats, streamed or whole; a token count; images and embeddings.
 	gzipAnswerMarks = []string{
-		`"type":"content_block_`, `"type":"message_start"`, `"type":"message"`, `"type":"response.output_item.`, `"output":[{`,
-		`"choices":[{`, `"candidates":[{`, `"input_tokens"`,
+		`"type":"message_start"`, `"type":"content_block_`, `"type":"message"`, `"type":"response.output_item.`, `"output":[{`,
+		`"choices":[{`, `"candidates":[{`, `"input_tokens"`, `"totalTokens"`, `"data":[{`,
 	}
-	gzipErrorMarks = []string{"event:error", `"type":"error"`, `"error":{"`, `"error":"`, `"type":"response.failed"`}
+	gzipErrorMarks = []string{"\nevent:error", `"type":"error"`, `"error":{"`, `"error":"`, `"type":"response.failed"`}
 )
 
 // readAnswer judges what has come of a successful response. whole: no more will be looked at.
-func readAnswer(seen []byte, header http.Header, whole bool) gzipVerdict {
-	if encoding := strings.TrimSpace(header.Get("Content-Encoding")); encoding != "" && !strings.EqualFold(encoding, "identity") {
-		if !whole {
-			return gzipSaysNothing
+func readAnswer(seen []byte, encoding string, whole bool) gzipVerdict {
+	if !whole && encoding != "" {
+		return gzipSaysNothing
+	}
+	if whole {
+		header := http.Header{}
+		if encoding != "" {
+			header.Set("Content-Encoding", encoding)
 		}
+		// Without a name it may be compressed all the same. Cut off in the middle, as it must be, it still begins.
 		if decoded, err := DecodeResponseBody(io.NopCloser(bytes.NewReader(seen)), header); err == nil {
-			seen, _ = io.ReadAll(io.LimitReader(decoded, customGzipPeek)) // Cut off in the middle, as it must be.
+			seen, _ = io.ReadAll(io.LimitReader(decoded, customGzipPeek))
 			_ = decoded.Close()
 		}
 	}
-	text := string(bytes.Map(func(r rune) rune {
-		if r == ' ' || r == '\t' {
-			return -1
-		}
-		return r
-	}, seen))
-	for _, mark := range gzipErrorMarks {
-		if strings.Contains(text, mark) {
-			return gzipFailed
-		}
-	}
-	for _, mark := range gzipAnswerMarks {
-		if strings.Contains(text, mark) {
-			return gzipAnswered
-		}
-	}
-	if !whole {
-		return gzipSaysNothing
-	}
-	// A long one may begin with what it was told, before any output. A short one without any is none.
-	if text = strings.TrimSpace(text); len(text) > customGzipPeek/2 && strings.ContainsAny(text[:1], "{[:ed") {
+	text := withoutSpace(seen)
+	answer, failure := firstOf(text, gzipAnswerMarks), firstOf(text, gzipErrorMarks)
+	switch {
+	case answer >= 0 && (failure < 0 || answer < failure): // What an answer speaks of comes after it has begun.
 		return gzipAnswered
+	case failure >= 0:
+		return gzipFailed
+	case !whole:
+		return gzipSaysNothing
+	case len(seen) == customGzipPeek && strings.Contains(text[:min(len(text), 1024)], `"type":"response.created"`):
+		return gzipAnswered // It is still repeating what it was told.
 	}
 	return gzipFailed
+}
+
+func firstOf(text string, marks []string) int {
+	first := -1
+	for _, mark := range marks {
+		if at := strings.Index(text, mark); at >= 0 && (first < 0 || at < first) {
+			first = at
+		}
+	}
+	return first
+}
+
+// withoutSpace joins JSON written over many lines, and keeps the lines of an event stream apart.
+func withoutSpace(seen []byte) string {
+	var text strings.Builder
+	text.Grow(len(seen) + 1)
+	for line := range bytes.Lines(seen) {
+		line = bytes.TrimSpace(line)
+		for _, field := range []string{"event:", "data:", "id:", "retry:", ":"} {
+			if bytes.HasPrefix(line, []byte(field)) {
+				text.WriteByte('\n')
+				break
+			}
+		}
+		for _, b := range line {
+			if b != ' ' && b != '\t' {
+				text.WriteByte(b)
+			}
+		}
+	}
+	return text.String()
 }
 
 // gzipRequest returns req with a compressed body, or nil where that does not pay. release

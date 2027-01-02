@@ -9,11 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -403,36 +406,158 @@ func TestCustomAddressGzipHandsOnEveryEventAtOnce(t *testing.T) {
 	}
 }
 
+// The real executors take the encoding out of the header before they read, and close once they have the last event.
+func TestCustomAddressGzipACallerThatDecodesAndStopsEarly(t *testing.T) {
+	good := "event: message_start\ndata: {\"type\":\"message_start\"}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+	bad := "event: error\ndata: {\"error\": {\"message\": \"no\"}}\n\n"
+	for _, encoding := range []string{"", "gzip", "br", "zstd"} {
+		for _, test := range []struct{ name, text, then string }{{"answers", good, "gzip"}, {"says an error", bad, "plain"}} {
+			t.Run(encoding+" "+test.name, func(t *testing.T) {
+				body := largeBody()
+				var came []string
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					came = append(came, map[bool]string{true: "gzip", false: "plain"}[r.Header.Get("Content-Encoding") == "gzip"])
+					if encoding != "" {
+						w.Header().Set("Content-Encoding", encoding)
+					}
+					_, _ = w.Write(packed(t, encoding, test.text, false))
+					w.(http.Flusher).Flush()
+					<-r.Context().Done() // The line stays open until the caller closes it.
+				}))
+				defer server.Close()
+				client := &http.Client{Transport: customAddressGzip{addresses: &gzipAddresses{known: make(map[string]*gzipAddress), now: time.Now}}}
+				for range 2 {
+					req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, bytes.NewReader(body))
+					req.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
+					resp, err := client.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					decoded, err := DecodeResponseBody(resp.Body, resp.Header)
+					if err != nil {
+						t.Fatal(err)
+					}
+					resp.Header.Del("Content-Encoding")
+					text := make([]byte, len(test.text))
+					if _, err = io.ReadFull(decoded, text); err != nil || string(text) != test.text {
+						t.Fatalf("%q, %v", text, err)
+					}
+					_ = decoded.Close()
+				}
+				if want := []string{"gzip", test.then}; !reflect.DeepEqual(came, want) {
+					t.Fatalf("came %v, want %v", came, want)
+				}
+			})
+		}
+	}
+}
+
+// Headers at once, then a model that thinks: who stops it says nothing about compression.
+func TestCustomAddressGzipStoppedWhileItThinks(t *testing.T) {
+	body := largeBody()
+	var came []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		came = append(came, r.Header.Get("Content-Encoding"))
+		_, _ = io.WriteString(w, ": here\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: customAddressGzip{addresses: &gzipAddresses{known: make(map[string]*gzipAddress), now: time.Now}}}
+	for range 2 {
+		ctx, stop := context.WithCancel(t.Context())
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, bytes.NewReader(body))
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadFull(resp.Body, make([]byte, 8))
+		stop()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+	if want := []string{"gzip", "gzip"}; !reflect.DeepEqual(came, want) {
+		t.Fatalf("came %v, want %v", came, want)
+	}
+}
+
+// packed compresses text. Not ended, it is what a stream has sent so far.
+func packed(t *testing.T, encoding, text string, ended bool) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	var writer interface {
+		io.WriteCloser
+		Flush() error
+	}
+	switch encoding {
+	case "":
+		return []byte(text)
+	case "gzip":
+		writer = gzip.NewWriter(&out)
+	case "br":
+		writer = brotli.NewWriter(&out)
+	case "zstd":
+		writer, _ = zstd.NewWriter(&out)
+	}
+	_, err := io.WriteString(writer, text)
+	if err == nil && ended {
+		err = writer.Close()
+	} else if err == nil {
+		err = writer.Flush()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
 func TestReadAnswer(t *testing.T) {
-	var packed bytes.Buffer
-	writer := gzip.NewWriter(&packed)
-	_, _ = writer.Write([]byte(answerText))
-	_ = writer.Close()
+	long := strings.Repeat("words of the instructions, some new ones each time. ", 1000)
+	said := `{"type":"message","content":[{"type":"text","text":"` + long + `"}]}`
+	var noise strings.Builder
+	for noise.Len() < 120<<10 {
+		noise.WriteString(strconv.FormatUint(rand.Uint64(), 36))
+	}
 	for _, test := range []struct {
 		name, text, encoding string
 		whole                bool
 		want                 gzipVerdict
 	}{
 		{"chat", `{"object":"chat.completion","choices": [ {"index":0}]}`, "", false, gzipAnswered},
-		{"gemini", `{"candidates": [{"content":{}}]}`, "", false, gzipAnswered},
+		{"over many lines", "{\n  \"object\": \"chat.completion\",\r\n  \"choices\": [\n    {\n", "", false, gzipAnswered},
+		{"gemini", "[{\n  \"candidates\": [\n    {\n      \"content\": {}", "", false, gzipAnswered},
+		{"gemini counts", "{\n  \"totalTokens\": 12345\n}", "", true, gzipAnswered},
+		{"an image", `{"created":1,"data":[{"url":"x"}]}`, "", true, gzipAnswered},
 		{"responses", "data: {\"type\": \"response.output_item.added\"}", "", false, gzipAnswered},
-		{"responses, whole", `{"object":"response","error":null,"output": [{"type":"message"}]}`, "", true, gzipAnswered},
+		{"responses, whole", "{\"object\":\"response\",\"error\":null,\"output\": [\n{\"type\":\"reasoning\"}]}", "", true, gzipAnswered},
 		{"a token count", `{"input_tokens": 12}`, "", true, gzipAnswered},
-		{"speaks of an error", `{"type":"message","content":[{"text":"{\"type\":\"error\",\"error\":{\"x\":1}}"}]}`, "", true, gzipAnswered},
+		{"an answer that speaks of errors", `{"type":"message","content":[{"type":"tool_use","input":{"type":"error","error":"event: error"}}]}`, "", true, gzipAnswered},
+		{"instructions that speak of errors", `data: {"type":"response.created","instructions":"on event: error stop"}`, "", false, gzipSaysNothing},
 		{"not yet", "data: {\"type\":\"response.created\"", "", false, gzipSaysNothing},
 		{"an error", `{"type": "error", "error": {"type":"x"}}`, "", false, gzipFailed},
-		{"another shape of it", `{"code":400,"msg":"invalid json"}`, "", true, gzipFailed},
-		{"long before its first output", `data: {"type":"response.created","instructions":"` + strings.Repeat("x", customGzipPeek), "", true, gzipAnswered},
-		{"compressed, not yet whole", packed.String(), "gzip", false, gzipSaysNothing},
-		{"compressed", packed.String(), "gzip", true, gzipAnswered},
-		{"compressed and cut off", packed.String()[:packed.Len()-12], "gzip", true, gzipAnswered},
+		{"an error over many lines", "{\n  \"error\": {\n    \"message\": \"" + long + "\"", "", true, gzipFailed},
+		{"an event of it", ": hello\n\nevent: error\ndata: no", "", false, gzipFailed},
+		{"another shape of it", `{"code":400,"msg":"invalid json","detail":"` + long + long, "", true, gzipFailed},
+		{"in words", "error: " + long + long, "", true, gzipFailed},
+		{"long before its first output", `data: {"type":"response.created","instructions":"` + long + long, "", true, gzipAnswered},
+		{"created, and no more", `data: {"type":"response.created"}`, "", true, gzipFailed},
+		{"compressed, not yet whole", said, "gzip", false, gzipSaysNothing},
+		{"gzip", said, "gzip", true, gzipAnswered},
+		{"br", said, "br", true, gzipAnswered},
+		{"zstd", said, "zstd", true, gzipAnswered},
+		// Its first block does not fit into what is looked at. That costs the saving, not the chat.
+		{"zstd, larger than any answer", `{"type":"message","content":"` + noise.String(), "zstd", true, gzipFailed},
+		{"gzip, cut off", `{"type":"message","content":"` + noise.String(), "gzip", true, gzipAnswered},
 	} {
-		header := http.Header{}
-		if test.encoding != "" {
-			header.Set("Content-Encoding", test.encoding)
-		}
-		if got := readAnswer([]byte(test.text), header, test.whole); got != test.want {
+		seen := packed(t, test.encoding, test.text, true)
+		seen = seen[:min(len(seen), customGzipPeek)]
+		if got := readAnswer(seen, test.encoding, test.whole); got != test.want {
 			t.Errorf("%s: %d, want %d", test.name, got, test.want)
+		}
+		if test.encoding == "gzip" && test.whole && readAnswer(seen, "", true) != test.want {
+			t.Errorf("%s: not read without its name", test.name)
 		}
 	}
 }
